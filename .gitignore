@@ -1,0 +1,13 @@
+.DS_Store
+/build/
+/dist/
+*.exe
+*.dmg
+*.app/
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.syso

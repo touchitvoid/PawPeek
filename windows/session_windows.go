@@ -1,0 +1,221 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var (
+	stateName   = regexp.MustCompile("^state_([0-9]+)\\.sqlite$")
+	sessionUUID = regexp.MustCompile("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+	sqlite      = syscall.NewLazyDLL(filepath.Join(os.Getenv("SystemRoot"), "System32", "winsqlite3.dll"))
+	sqlOpen     = sqlite.NewProc("sqlite3_open_v2")
+	sqlClose    = sqlite.NewProc("sqlite3_close")
+	sqlPrepare  = sqlite.NewProc("sqlite3_prepare_v2")
+	sqlBind     = sqlite.NewProc("sqlite3_bind_text")
+	sqlStep     = sqlite.NewProc("sqlite3_step")
+	sqlFinalize = sqlite.NewProc("sqlite3_finalize")
+	sqlText     = sqlite.NewProc("sqlite3_column_text")
+	sqlBytes    = sqlite.NewProc("sqlite3_column_bytes")
+	copyColumn  = syscall.NewLazyDLL("kernel32.dll").NewProc("RtlMoveMemory")
+	finalPath   = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFinalPathNameByHandleW")
+)
+
+func sqliteAvailable() bool {
+	if !filepath.IsAbs(sqlite.Name) {
+		return false
+	}
+	for _, proc := range []*syscall.LazyProc{sqlOpen, sqlClose, sqlPrepare, sqlBind, sqlStep, sqlFinalize, sqlText, sqlBytes, copyColumn, finalPath} {
+		if proc.Find() != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func columnText(stmt, column uintptr) string {
+	text, _, _ := sqlText.Call(stmt, column)
+	size, _, _ := sqlBytes.Call(stmt, column)
+	if text == 0 || size == 0 || size > 4*32768 {
+		return ""
+	}
+	// Copy before stepping again, when SQLite invalidates its column buffers.
+	buf := make([]byte, size)
+	copyColumn.Call(uintptr(unsafe.Pointer(&buf[0])), text, size)
+	return string(buf)
+}
+
+type session struct {
+	id, path string
+}
+
+func findSession(home, key string) session {
+	if key == "" || key == "ChatGPT" || key == "Codex" || !sqliteAvailable() {
+		return session{}
+	}
+	files, err := os.ReadDir(home)
+	if err != nil {
+		return session{}
+	}
+	var state string
+	var version uint64
+	for _, file := range files {
+		if match := stateName.FindStringSubmatch(file.Name()); match != nil && file.Type().IsRegular() {
+			n, err := strconv.ParseUint(match[1], 10, 64)
+			if err == nil && (state == "" || n > version) {
+				state, version = file.Name(), n
+			}
+		}
+	}
+	if state == "" {
+		return session{}
+	}
+
+	const readOnly, row, done = 1, 100, 101
+	path, err := syscall.BytePtrFromString(filepath.Join(home, state))
+	if err != nil {
+		return session{}
+	}
+	var db, stmt uintptr
+	rc, _, _ := sqlOpen.Call(uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&db)), readOnly, 0)
+	if db != 0 {
+		defer sqlClose.Call(db)
+	}
+	if rc != 0 || db == 0 {
+		return session{}
+	}
+	match := "(name = ?1 OR (coalesce(name, '') = '' AND title = ?1))"
+	if sessionUUID.MatchString(key) {
+		match = "id = ?1"
+	}
+	query, _ := syscall.BytePtrFromString("SELECT id, rollout_path FROM threads WHERE archived = 0 AND " + match + " LIMIT 2")
+	rc, _, _ = sqlPrepare.Call(db, uintptr(unsafe.Pointer(query)), ^uintptr(0), uintptr(unsafe.Pointer(&stmt)), 0)
+	if rc != 0 || stmt == 0 {
+		return session{}
+	}
+	defer sqlFinalize.Call(stmt)
+	value, err := syscall.BytePtrFromString(key)
+	if err != nil {
+		return session{}
+	}
+	const transient = ^uintptr(0)
+	rc, _, _ = sqlBind.Call(stmt, 1, uintptr(unsafe.Pointer(value)), ^uintptr(0), transient)
+	if rc != 0 {
+		return session{}
+	}
+	if rc, _, _ = sqlStep.Call(stmt); rc != row {
+		return session{}
+	}
+	s := session{columnText(stmt, 0), columnText(stmt, 1)}
+	if rc, _, _ = sqlStep.Call(stmt); rc != done || !sessionUUID.MatchString(s.id) {
+		return session{}
+	}
+	return s
+}
+
+func sessionPath(path string) string {
+	path = filepath.FromSlash(path)
+	if len(path) >= 8 && strings.EqualFold(path[:8], "\\\\?\\UNC\\") {
+		return "\\\\" + path[8:]
+	}
+	return strings.TrimPrefix(path, "\\\\?\\")
+}
+
+func (s session) validPath(root, path string) bool {
+	if root == "" || path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) || filepath.Ext(rel) != ".jsonl" {
+		return false
+	}
+	name, suffix, resumed := strings.Cut(strings.TrimSuffix(filepath.Base(rel), ".jsonl"), "_")
+	return (name == s.id || strings.HasSuffix(name, "-"+s.id)) && (!resumed || sessionUUID.MatchString(suffix))
+}
+
+func handlePath(file *os.File) string {
+	buf := make([]uint16, 512)
+	for {
+		n, _, _ := finalPath.Call(file.Fd(), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
+		if n == 0 || n > 32768 {
+			return ""
+		}
+		if n < uintptr(len(buf)) {
+			return sessionPath(syscall.UTF16ToString(buf[:n]))
+		}
+		buf = make([]uint16, n+1)
+	}
+}
+
+type sessionReader struct {
+	home, key  string
+	nextLookup time.Time
+	source     session
+	info       os.FileInfo
+	log        usageLog
+}
+
+func (r *sessionReader) read(home, key string) any {
+	if home == "" || key == "" {
+		*r = sessionReader{}
+		return nil
+	}
+	if r.home != home || r.key != key || !time.Now().Before(r.nextLookup) {
+		source := findSession(home, key)
+		if source != r.source || home != r.home {
+			r.info = nil
+			r.log = usageLog{}
+		}
+		r.home, r.key, r.source = home, key, source
+		delay := 5 * time.Second
+		if source.id == "" {
+			delay = time.Second
+		}
+		r.nextLookup = time.Now().Add(delay)
+	}
+	s := r.source
+	if s.id == "" {
+		return nil
+	}
+	root, err := filepath.Abs(filepath.Join(home, "sessions"))
+	if err != nil || !s.validPath(sessionPath(root), sessionPath(s.path)) {
+		return nil
+	}
+	dir, err := os.Open(root)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	file, err := os.Open(s.path)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	// Validate the open handles as well, including junctions replaced between polls.
+	if !s.validPath(handlePath(dir), handlePath(file)) {
+		return nil
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	if r.info == nil || !os.SameFile(r.info, info) || r.log.offset > info.Size() {
+		offset, err := usageOffset(file, info.Size())
+		if err != nil {
+			return nil
+		}
+		r.log = usageLog{offset: offset}
+		r.info = info
+	}
+	if r.log.advance(file, info.Size(), s.id) != nil {
+		return nil
+	}
+	return r.log.usageStats
+}

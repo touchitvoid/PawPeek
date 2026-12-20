@@ -1,0 +1,99 @@
+name: Build PawPeek
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  UPDATE_REPOSITORY: ${{ github.repository }}
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify tag, scripts and Swift sources
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
+          node --check Pixel.js
+          node --check InlineLayout.js
+          swiftc -target arm64-apple-macos13.0 -warnings-as-errors -typecheck *.swift
+      - name: Build and verify disk image
+        run: |
+          ./scripts/package-macos.sh
+          build/PawPeek.app/Contents/MacOS/PawPeek --self-check
+          node --check build/PawPeek.app/Contents/Resources/Pixel.js
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: dist/PawPeek-macOS-arm64.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Build portable binaries
+        shell: bash
+        run: |
+          go vet ./...
+          bash scripts/package-windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/PawPeek-Windows-*.exe
+          if-no-files-found: error
+
+  smoke:
+    needs: windows
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+      - name: Run offline self-check
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath ".\PawPeek-Windows-${{ matrix.arch }}.exe" -ArgumentList '--self-check' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Self-check failed ($($proc.ExitCode))" }
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [mac, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create draft with exact assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(PawPeek-macOS-arm64.dmg PawPeek-Windows-x64.exe PawPeek-Windows-arm64.exe)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "趴趴喵 · PawPeek $GITHUB_REF_NAME" --generate-notes
