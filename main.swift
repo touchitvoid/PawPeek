@@ -18,7 +18,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @Published private(set) var loginReady = false
     @Published private var message = ""
     private var window: NSWindow?
-    @MainActor private lazy var updates = UpdateChecker()
+    @MainActor private lazy var updates = UpdateChecker(controller: self)
     private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .userInitiated)
     private let log = Logger(subsystem: "io.github.touchitvoid.pawpeek", category: "attachment")
     private var executable: URL? { clientBundle?.executableURL?.standardizedFileURL }
@@ -36,6 +36,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
     private let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex")
     @Published private var bridge: Bridge?
+    var attachedPID: pid_t? { bridge?.clientPID }
     private var timer: Timer?
     private var refreshing = false
     @Published private var enabled = true
@@ -74,8 +75,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(didLaunch(_:)), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         center.addObserver(self, selector: #selector(didTerminate(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        let updated = CommandLine.arguments.contains("--after-update")
+        if updated && installed {
+            do { try updateLoginItem(true) }
+            catch { message = "更新后未能恢复登录项，请在系统设置中检查 PawPeek。" }
+        }
         updates.start()
         if !login { showWindow() }
+        if updated && installed && CommandLine.arguments.contains("--resume-client") && clients.isEmpty {
+            startClient(replacing: nil)
+        }
     }
 
     private func detect() {
@@ -294,7 +303,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 var code: Int32 = 0
                 if waitpid(client.pid, &code, WNOHANG) == client.pid {
                     t.invalidate()
-                    self?.clientClosed()
+                    MainActor.assumeIsolated { self?.clientClosed() }
                     return
                 }
                 self?.refresh()
@@ -306,13 +315,45 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         }
     }
 
-    private func clientClosed() {
+    @MainActor private func clientClosed() {
         bridge = nil
         timer = nil
         refreshing = false
         message = ""
         detect()
+        guard !busy, !updates.installIfWaiting() else { return }
         if !installed && window?.isVisible != true { NSApp.terminate(nil) }
+    }
+
+    @MainActor func install(_ update: DownloadedUpdate, clientPID: pid_t?) async throws {
+        guard !busy, attachedPID == nil || attachedPID == clientPID else { throw UpdateError.client }
+        busy = true
+        defer { busy = false }
+        let staged = try await Task.detached { try update.prepare() }.value
+        var resume = false
+        do {
+            if let pid = attachedPID {
+                // Only the child that owned the pipes at confirmation may be asked to quit.
+                guard installed, pid == clientPID, let app = clients.first(where: { $0.processIdentifier == pid }),
+                      app.terminate() else { throw UpdateError.client }
+                let deadline = ContinuousClock.now + .seconds(60)
+                while attachedPID != nil {
+                    guard ContinuousClock.now < deadline else { throw UpdateError.client }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                resume = !clients.contains { $0.processIdentifier != pid }
+            }
+            try await Task.detached { [resume] in try staged.handoff(resume: resume) }.value
+        } catch {
+            staged.discard()
+            if resume && clients.isEmpty {
+                busy = false
+                startClient(replacing: nil)
+            }
+            throw error
+        }
+        busy = false
+        NSApp.terminate(nil)
     }
 
     private func refresh() {
@@ -342,6 +383,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             }
         }
     }
+}
+
+if CommandLine.arguments.dropFirst().first == "--finish-update" {
+    StagedUpdate.finish()
 }
 
 // Packaging checks must not launch the client, register login items or contact GitHub.

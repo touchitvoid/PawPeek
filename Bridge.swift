@@ -16,6 +16,7 @@ private final class Page {
 
 final class Bridge {
     private let client: Client
+    var clientPID: pid_t { client.pid }
     private let home: URL
     private let resources: URL
     private var pages: [String: Page] = [:]

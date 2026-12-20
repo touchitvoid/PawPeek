@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -76,6 +77,7 @@ const (
 	chooseID    = 102
 	updateID    = 103
 	updateTimer = 1
+	exitTimer   = 2
 )
 
 type installer struct {
@@ -86,6 +88,10 @@ type installer struct {
 	dispatch                                                   chan func()
 	updates                                                    atomic.Pointer[updateStatus]
 	checking, manualUpdate                                     bool
+	pending                                                    *downloadedUpdate
+	afterExit, applying                                        bool
+	permit                                                     io.WriteCloser
+	closeRequested                                             atomic.Bool
 }
 
 func showMessage(owner uintptr, text string) {
@@ -234,6 +240,14 @@ func (t *installer) render() {
 	} else if t.message != "" {
 		status = t.message
 	}
+	if t.applying {
+		status, hint = "正在准备更新…", "校验完成后将自动替换并重启 PawPeek。"
+		if t.permit != nil {
+			status, hint = "正在等待 Codex 正常退出", "如客户端已最小化到系统托盘，请从托盘退出。未退出将取消更新。"
+		}
+	} else if t.afterExit {
+		hint = "Codex 退出后将自动更新 PawPeek。点击「退出时更新」可更改选择。"
+	}
 	setText(t.path, path)
 	setText(t.status, status)
 	setText(t.hint, hint)
@@ -266,6 +280,11 @@ func (t *installer) post(fn func()) {
 }
 
 func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr {
+	// MessageBox also dispatches messages. Do not attach a different client
+	// while the user is choosing whether to close the current one.
+	if (message == wmLaunch || message == 0x111) && t.checking && t.pending != nil {
+		return 0
+	}
 	switch message {
 	case wmDispatch:
 		select {
@@ -281,6 +300,8 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 	case 0x113: // WM_TIMER
 		if wparam == updateTimer {
 			t.checkUpdates(false)
+		} else if wparam == exitTimer && t.permit != nil {
+			t.updateFailed(errors.New("Codex 尚未退出，已取消本次重启。可以稍后重试。"))
 		}
 	case 0x111: // WM_COMMAND
 		switch wparam & 0xffff {
@@ -422,6 +443,26 @@ func (t *installer) start() {
 		})
 		t.post(func() {
 			t.running = false
+			t.closeRequested.Store(false)
+			if t.applying && t.permit == nil {
+				return // The client exited during preparation. Restart PawPeek only.
+			}
+			if t.permit != nil {
+				if err != nil {
+					t.updateFailed(err)
+				} else {
+					t.restart("reconnect")
+				}
+				return
+			}
+			if t.afterExit {
+				t.afterExit = false
+				if err == nil {
+					t.applyUpdate(false)
+					return
+				}
+				setText(t.update, "重启并更新")
+			}
 			if !t.installed {
 				t.message = "已卸载"
 				t.selected, t.client = "", findClient("")
@@ -447,7 +488,7 @@ func (t *installer) quitIfIdle() {
 
 // All entry points run on the window thread. The pipe reads immutable snapshots.
 func (t *installer) checkUpdates(manual bool) {
-	if t.checking {
+	if t.checking || (t.pending != nil && !manual) {
 		return
 	}
 	t.checking, t.manualUpdate = true, manual
@@ -455,26 +496,46 @@ func (t *installer) checkUpdates(manual bool) {
 		t.updates.Store(&updateStatus{Current: version, Latest: update.Latest, Busy: true})
 	}
 	user.NewProc("EnableWindow").Call(t.update, 0)
+	if t.pending != nil {
+		t.askUpdate()
+		return
+	}
 	setText(t.update, "检查中…")
 	go func() {
-		message, err := t.checkForUpdates(manual)
+		pending, err := t.checkForUpdates(manual)
 		t.post(func() {
-			if err != nil {
-				message = err.Error()
+			if pending != nil {
+				t.pending = pending
+				t.askUpdate()
+				return
 			}
-			if manual && message != "" {
-				// The installer can be hidden throughout an in-client upgrade.
-				user.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(wide(message))), uintptr(unsafe.Pointer(wide(appName))), 0x10040)
+			if manual && (err != nil || t.updates.Load() == nil) {
+				message := "已是最新版本 " + version
+				if err != nil {
+					message = err.Error()
+				}
+				t.show()
+				showMessage(t.window, message)
 			}
-			t.checking, t.manualUpdate = false, false
-			if update := t.updates.Load(); update != nil {
-				t.updates.Store(&updateStatus{Current: version, Latest: update.Latest})
-				setText(t.update, "发现新版")
-			} else {
-				setText(t.update, "检查更新")
-			}
-			user.NewProc("EnableWindow").Call(t.update, 1)
-			t.quitIfIdle()
+			t.finishCheck()
 		})
 	}()
+}
+
+func (t *installer) finishCheck() {
+	t.checking, t.manualUpdate = false, false
+	label := "检查更新"
+	if update := t.updates.Load(); update != nil {
+		t.updates.Store(&updateStatus{Current: version, Latest: update.Latest})
+		label = "发现新版"
+	}
+	if t.pending != nil {
+		label = "重启并更新"
+		if t.afterExit {
+			label = "退出时更新"
+		}
+	}
+	setText(t.update, label)
+	user.NewProc("EnableWindow").Call(t.update, 1)
+	t.quitIfIdle()
 }

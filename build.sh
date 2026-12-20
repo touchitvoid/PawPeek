@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 app="$work/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp InlineLayout.js Sparkline.js Pixel.js Companions.webp "assets/$name.icns" "$app/Contents/Resources/"
-swiftc -target arm64-apple-macos13.0 -O Usage.swift Client.swift Bridge.swift Update.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
+swiftc -target arm64-apple-macos13.0 -O Usage.swift Client.swift Bridge.swift Update.swift UpdateInstaller.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

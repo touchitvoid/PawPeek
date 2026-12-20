@@ -69,6 +69,12 @@ func (t *installer) runClient(executable string, status func(string)) error {
 		return err
 	}
 
+	// Keep a handle to this child while an update could request its exit.
+	pid := uint32(cmd.Process.Pid)
+	child, openErr := syscall.OpenProcess(syscall.SYNCHRONIZE, false, pid)
+	if openErr == nil {
+		defer syscall.CloseHandle(child)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b := &pipeBridge{
@@ -115,6 +121,11 @@ func (t *installer) runClient(executable string, status func(string)) error {
 		if message != previous && ctx.Err() == nil {
 			status(message)
 			previous = message
+		}
+		if connected && t.closeRequested.Swap(false) && openErr == nil && ctx.Err() == nil {
+			if result, err := syscall.WaitForSingleObject(child, 0); err == nil && result == syscall.WAIT_TIMEOUT {
+				requestClientClose(pid)
+			}
 		}
 		select {
 		case <-b.done:

@@ -40,7 +40,7 @@ struct InstallerView: View {
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .modifier(InstallerFocus(color: violet))
-                    .disabled(updates.busy)
+                    .disabled(updates.busy || controller.busy)
                 }
             }
 

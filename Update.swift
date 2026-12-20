@@ -31,14 +31,16 @@ struct PublishedRelease: Decodable {
     }
 }
 
-private enum UpdateError: LocalizedError {
-    case unavailable, invalid, mismatch, quarantine
+enum UpdateError: LocalizedError {
+    case unavailable, invalid, mismatch, quarantine, install, client
     var errorDescription: String? {
         switch self {
         case .unavailable: return "无法访问 GitHub 发布页，请确认网络及仓库是否已有公开正式版。"
         case .invalid: return "发布版本、安装包或校验信息不完整。"
-        case .mismatch: return "安装包校验失败，下载已丢弃。"
+        case .mismatch: return "安装包校验失败，已停止更新。请重新下载。"
         case .quarantine: return "无法确认安装包的 macOS 下载隔离标记，已停止更新。"
+        case .install: return "无法准备自动更新。请确认 PawPeek 位于可写的「应用程序」目录后重试。"
+        case .client: return "Codex 尚未正常退出，更新已暂停。请在任务结束后退出 Codex，再点击「重启并更新」。"
         }
     }
 }
@@ -69,6 +71,13 @@ struct UpdateStatus: Encodable {
     private let filename = "PawPeek-macOS-arm64.dmg"
     private var timer: Timer?
     private var latest: String?
+    private weak var controller: Controller?
+    private var pending: DownloadedUpdate?
+    private var afterExit = false
+
+    init(controller: Controller) {
+        self.controller = controller
+    }
 
     var status: UpdateStatus? {
         latest.map { UpdateStatus(current: version, latest: $0, busy: busy) }
@@ -86,10 +95,32 @@ struct UpdateStatus: Encodable {
         }
     }
 
-    func checkNow() { check(manual: true) }
+    func checkNow() {
+        if pending != nil {
+            guard !busy else { return }
+            busy = true
+            Task {
+                defer { busy = false }
+                await offerInstall()
+            }
+        } else {
+            check(manual: true)
+        }
+    }
+
+    func installIfWaiting() -> Bool {
+        guard afterExit, !busy, let pending else { return false }
+        afterExit = false
+        busy = true
+        Task {
+            defer { busy = false }
+            await install(pending, clientPID: nil)
+        }
+        return true
+    }
 
     private func check(manual: Bool) {
-        guard available, !busy else { return }
+        guard available, !busy, pending == nil else { return }
         busy = true
         Task {
             let session = URLSession(configuration: .ephemeral, delegate: GitHubRedirects(), delegateQueue: nil)
@@ -119,7 +150,7 @@ struct UpdateStatus: Encodable {
                 guard manual else { return }
                 let alert = NSAlert()
                 alert.messageText = "下载 PawPeek \(release.tag_name)？"
-                alert.informativeText = "从 GitHub 的 \(repository) 下载并校验。关闭客户端后再打开 DMG，拖动替换原应用。"
+                alert.informativeText = "从 GitHub 的 \(repository) 下载并校验。完成后可选择重启安装的时间。"
                 alert.addButton(withTitle: "下载")
                 alert.addButton(withTitle: "取消")
                 guard await present(alert) == .alertFirstButtonReturn else { return }
@@ -151,13 +182,55 @@ struct UpdateStatus: Encodable {
                     try FileManager.default.removeItem(at: target)
                     throw UpdateError.quarantine
                 }
-                title = "检查更新"
-                NSWorkspace.shared.activateFileViewerSelecting([target])
+                pending = DownloadedUpdate(image: target, version: String(release.tag_name.dropFirst()), digest: digest)
+                await offerInstall()
             } catch {
                 checkingSince = nil
                 title = previous
                 if manual { await notice("检查或下载更新失败", detail: error.localizedDescription) }
             }
+        }
+    }
+
+    private func offerInstall() async {
+        guard let pending, let controller else { return }
+        let pid = controller.attachedPID
+        let alert = NSAlert()
+        alert.messageText = "PawPeek \(pending.version) 已下载并校验"
+        let canRestart = pid == nil || controller.installed
+        if pid == nil {
+            alert.informativeText = "重启 PawPeek 后自动完成更新。"
+        } else if canRestart {
+            alert.informativeText = "立即更新会请求退出并重新打开已接入的 Codex，正在执行的任务可能中断。选择退出后更新则不会重新打开 Codex。"
+        } else {
+            alert.informativeText = "已卸载接入，等待你退出 Codex 后即可自动更新 PawPeek。"
+        }
+        if canRestart { alert.addButton(withTitle: "重启并更新") }
+        if pid != nil { alert.addButton(withTitle: "退出 Codex 后更新") }
+        alert.addButton(withTitle: "稍后").keyEquivalent = "\u{1b}"
+        let choice = await present(alert)
+        let wait = pid != nil && choice == (canRestart ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+        afterExit = wait && controller.attachedPID == pid
+        title = afterExit ? "等待退出" : "重启并更新"
+        if (canRestart && choice == .alertFirstButtonReturn) || (wait && controller.attachedPID == nil) {
+            await install(pending, clientPID: pid)
+        }
+    }
+
+    private func install(_ update: DownloadedUpdate, clientPID: pid_t?) async {
+        guard let controller else { return }
+        title = "正在安装…"
+        do {
+            try await controller.install(update, clientPID: clientPID)
+        } catch {
+            if case UpdateError.client = error {
+                title = "重启并更新"
+                await notice("未能重启", detail: error.localizedDescription)
+                return
+            }
+            pending = nil
+            title = "检查更新"
+            await notice("未能自动安装，原应用已保留", detail: error.localizedDescription)
         }
     }
 
