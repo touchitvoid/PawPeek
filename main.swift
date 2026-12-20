@@ -1,4 +1,5 @@
 import Cocoa
+import SwiftUI
 import ServiceManagement
 import OSLog
 
@@ -9,34 +10,35 @@ private func updateLoginItem(_ enabled: Bool) throws {
     if !enabled && (status == .enabled || status == .requiresApproval) { try service.unregister() }
 }
 
-private final class Controller: NSObject, NSApplicationDelegate {
-    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let state = NSMenuItem(title: "PawPeek · 正在启动", action: nil, keyEquivalent: "")
-    private let start = NSMenuItem(title: "重启 ChatGPT 并接入", action: #selector(connect), keyEquivalent: "")
-    private let toggle = NSMenuItem(title: "在输入框上方显示用量", action: #selector(toggleMeter), keyEquivalent: "")
-    private let automatic = NSMenuItem(title: "从 Dock 启动时自动接入", action: #selector(toggleAutomatic), keyEquivalent: "")
-    private var updates: UpdateMenu?
-    private let loginNote = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let quit = NSMenuItem(title: "退出 PawPeek", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
+    @Published private(set) var installed = UserDefaults.standard.bool(forKey: "autoAttach")
+    @Published private(set) var busy = false
+    @Published private(set) var clientURL: URL?
+    @Published private var running = false
+    @Published private(set) var loginReady = false
+    @Published private var message = ""
+    private var window: NSWindow?
+    @MainActor private lazy var updates = UpdateChecker()
     private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .userInitiated)
     private let log = Logger(subsystem: "io.github.touchitvoid.pawpeek", category: "attachment")
-    private var executable: URL? {
+    private var executable: URL? { clientBundle?.executableURL?.standardizedFileURL }
+    private var clientBundle: Bundle? {
         let roots = [URL(fileURLWithPath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
         for root in roots {
             for name in ["ChatGPT.app", "Codex.app"] {
                 if let app = Bundle(url: root.appendingPathComponent(name)), app.bundleIdentifier == "com.openai.codex",
                    let binary = app.executableURL, ["ChatGPT", "Codex"].contains(binary.lastPathComponent) {
-                    return binary.standardizedFileURL
+                    return app
                 }
             }
         }
         return nil
     }
     private let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex")
-    private var bridge: Bridge?
+    @Published private var bridge: Bridge?
     private var timer: Timer?
     private var refreshing = false
-    private var enabled = true
+    @Published private var enabled = true
     private var lastRetry = Date.distantPast
 
     private var clients: [NSRunningApplication] {
@@ -44,82 +46,175 @@ private final class Controller: NSObject, NSApplicationDelegate {
             .filter { !$0.isTerminated && $0.executableURL?.standardizedFileURL == executable }
     }
 
+    var actionTitle: String {
+        if busy { return "正在处理…" }
+        if installed && !loginReady { return "打开登录项设置" }
+        guard clientURL != nil else { return "重新检测 Codex" }
+        if !installed { return "安装到 Codex" }
+        if bridge != nil { return enabled ? "隐藏用量栏" : "显示用量栏" }
+        return running ? "重启并接入 Codex" : "打开 Codex"
+    }
+
+    var detail: String {
+        if !message.isEmpty { return message }
+        if installed && !loginReady { return "请在系统设置的登录项中允许 PawPeek，以便下次登录时自动接入。" }
+        guard clientURL != nil else { return "请先将 Codex 或 ChatGPT 放入「应用程序」，再重新检测。" }
+        if !installed {
+            return "安装会添加 PawPeek 登录项，不会中断当前对话。\n以后从 Dock 启动 Codex 时，客户端会自动重开一次。"
+        }
+        if running { return "当前客户端尚未接入。可以等任务结束后重启，或下次打开时自动接入。" }
+        return "下次打开 Codex 时自动接入。关掉这个窗口后，重新打开 PawPeek 即可管理或卸载。"
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
-        status.button?.image = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "趴趴喵 · PawPeek")
-        status.button?.toolTip = "PawPeek · 内嵌状态条"
-        let menu = NSMenu()
-        menu.addItem(state)
-        menu.addItem(start)
-        toggle.state = .on
-        toggle.isHidden = true
-        menu.addItem(toggle)
-        menu.addItem(automatic)
-        menu.addItem(loginNote)
-        menu.addItem(.separator())
-        updates = UpdateMenu()
-        updates?.add(to: menu)
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "TPS 为本轮平均输出速度，含推理及工具等待", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "已用 Token 为当前会话累计输入和输出，缓存计入输入", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "缓存、上下文、↑ 输入按最近一次请求统计", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "上下文剩余超过 30% 为绿，10%–30% 为黄，低于 10% 为红", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "↓ 输出按本轮统计", action: nil, keyEquivalent: "")
-        menu.addItem(.separator())
-        menu.addItem(quit)
-        status.menu = menu
-        automatic.state = UserDefaults.standard.bool(forKey: "autoAttach") ? .on : .off
-        loginNote.isHidden = true
-        if CommandLine.arguments.contains("--enable-auto") { setAutomatic(true) }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didLaunch(_:)),
-            name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         let event = NSAppleEventManager.shared().currentAppleEvent
-        if event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem {
-            standby()
+        let login = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        if login && !installed { NSApp.terminate(nil); return }
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(didLaunch(_:)), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        center.addObserver(self, selector: #selector(didTerminate(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        updates.start()
+        if !login { showWindow() }
+    }
+
+    private func detect() {
+        clientURL = clientBundle?.bundleURL
+        running = !clients.isEmpty
+        loginReady = SMAppService.mainApp.status == .enabled
+    }
+
+    @MainActor private func showWindow() {
+        detect()
+        if window == nil {
+            guard let art = Bundle.main.url(forResource: "Companions", withExtension: "webp").flatMap({ NSImage(contentsOf: $0) }),
+                  let icon = Bundle.main.url(forResource: "PawPeek", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) else {
+                let alert = NSAlert()
+                alert.messageText = "缺少 PawPeek 图标或插画，请重新安装。"
+                alert.runModal()
+                return
+            }
+            let panel = NSWindow(contentViewController: NSHostingController(rootView:
+                InstallerView(controller: self, updates: updates, icon: icon, companions: art)))
+            panel.title = "趴趴喵 · PawPeek"
+            panel.styleMask = [.titled, .closable, .miniaturizable]
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.isMovableByWindowBackground = true
+            panel.isReleasedWhenClosed = false
+            panel.delegate = self
+            panel.center()
+            window = panel
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { detect() }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showWindow()
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        if !installed && bridge == nil && !busy { NSApp.terminate(nil) }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard bridge == nil && !busy else {
+            window?.close()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    func performAction() {
+        guard !busy else { return }
+        let requested = actionTitle
+        let detected = clientURL
+        detect()
+        message = ""
+        guard actionTitle == requested else { return }
+        if installed && !loginReady {
+            SMAppService.openSystemSettingsLoginItems()
             return
         }
-        if clients.isEmpty || CommandLine.arguments.contains("--switch") {
-            connect()
+        guard let clientURL, detected == clientURL else { return }
+        if !installed {
+            guard (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true else {
+                message = "请将 PawPeek 拖到「应用程序」文件夹，再从那里打开。"
+                return
+            }
+            do {
+                try updateLoginItem(true)
+                let status = SMAppService.mainApp.status
+                guard status == .enabled || status == .requiresApproval else {
+                    message = "未能添加登录项。请从「应用程序」打开 PawPeek 后重试。"
+                    return
+                }
+                UserDefaults.standard.set(true, forKey: "autoAttach")
+                installed = true
+                enabled = true
+                detect()
+                refresh()
+            } catch {
+                message = "添加登录项失败。请将 PawPeek 放入「应用程序」再试。"
+                log.error("Login item: \(error.localizedDescription, privacy: .public)")
+            }
+        } else if let bridge {
+            enabled.toggle()
+            if enabled {
+                refresh()
+            } else {
+                message = "用量栏已隐藏。关闭窗口不影响 Codex。"
+                worker.async { bridge.clear() }
+            }
+        } else if let client = clients.first {
+            let alert = NSAlert()
+            alert.messageText = "重启客户端并接入 PawPeek？"
+            alert.informativeText = "正在运行的任务可能中断。你也可以等任务完成后再打开客户端。"
+            alert.addButton(withTitle: "重启并接入")
+            alert.addButton(withTitle: "取消")
+            if alert.runModal() == .alertFirstButtonReturn { startClient(replacing: client) }
         } else {
-            state.title = "ChatGPT 已运行，需重启以接入"
-            status.button?.performClick(nil)
+            startClient(replacing: nil)
         }
     }
 
-    @objc private func toggleAutomatic() {
-        setAutomatic(automatic.state != .on)
-        if bridge == nil && !start.isHidden { standby() }
-    }
-
-    private func setAutomatic(_ value: Bool) {
-        automatic.state = value ? .on : .off
-        UserDefaults.standard.set(value, forKey: "autoAttach")
+    func uninstall() {
+        guard installed, !busy else { return }
         do {
-            try updateLoginItem(value)
+            try updateLoginItem(false)
         } catch {
-            log.error("Unable to change the login item: \(error.localizedDescription, privacy: .public)")
+            message = "移除登录项失败，请在系统设置中关闭 PawPeek 后重试。"
+            log.error("Login item: \(error.localizedDescription, privacy: .public)")
+            return
         }
-        let registered = SMAppService.mainApp.status == .enabled
-        loginNote.isHidden = registered == value
-        loginNote.title = value ? "本次登录已启用，请在系统登录项中允许下次自启" : "请在系统登录项中关闭 PawPeek"
-        log.notice("Auto attach: \(value, privacy: .public), login item: \(registered, privacy: .public)")
+        UserDefaults.standard.set(false, forKey: "autoAttach")
+        installed = false
+        enabled = false
+        message = "已卸载。Codex 和本地会话数据均已保留。"
+        if let bridge { worker.async { bridge.clear() } }
     }
 
-    private func standby() {
-        start.isHidden = false
-        let running = !clients.isEmpty
-        start.title = running ? "重启 ChatGPT 并接入" : "打开 ChatGPT 并接入"
-        state.title = running ? "ChatGPT 已运行，需手动接入" : "等待打开 ChatGPT"
-        status.button?.toolTip = "PawPeek · " + state.title
+    @objc private func didTerminate(_ note: Notification) {
+        if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.openai.codex" {
+            running = false
+        }
     }
 
     @objc private func didLaunch(_ note: Notification) {
-        guard automatic.state == .on, bridge == nil, !start.isHidden,
+        guard installed, bridge == nil, !busy, SMAppService.mainApp.status == .enabled,
               let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.bundleIdentifier == "com.openai.codex", app.executableURL?.standardizedFileURL == executable,
               !app.isTerminated, clients.count == 1 else { return }
+        running = true
         guard Date().timeIntervalSince(lastRetry) >= 15, isPlainNewLaunch(app.processIdentifier) else {
-            standby()
+            detect()
             return
         }
         lastRetry = Date()
@@ -144,25 +239,23 @@ private final class Controller: NSObject, NSApplicationDelegate {
             (0..<5).contains(Date().timeIntervalSince1970 - born)
     }
 
-    @objc private func connect() {
-        startClient(replacing: clients.first)
-    }
-
     private func startClient(replacing existing: NSRunningApplication?) {
-        guard bridge == nil && !start.isHidden else { return }
+        guard installed, bridge == nil, !busy else { return }
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path),
+              Bundle.main.url(forResource: "Companions", withExtension: "webp") != nil,
               Bundle.main.url(forResource: "Pixel", withExtension: "js") != nil,
+              Bundle.main.url(forResource: "Sparkline", withExtension: "js") != nil,
               Bundle.main.url(forResource: "InlineLayout", withExtension: "js") != nil else {
-            state.title = "未找到 Codex 客户端或内嵌组件"
+            message = "未找到 Codex 客户端或内嵌组件"
             return
         }
-        start.isHidden = true
+        busy = true
         if let existing {
             let pid = existing.processIdentifier
-            state.title = "正在等待 ChatGPT 正常退出"
+            message = "正在等待客户端正常退出"
             guard clients.count == 1, clients.first?.processIdentifier == pid, existing.terminate() else {
-                state.title = "请正常退出 ChatGPT 后再启动"
-                start.isHidden = false
+                message = "请正常退出客户端后再启动"
+                busy = false
                 return
             }
             let deadline = Date().addingTimeInterval(60)
@@ -173,15 +266,15 @@ private final class Controller: NSObject, NSApplicationDelegate {
                 if Darwin.kill(pid, 0) == -1 && errno == ESRCH {
                     t.invalidate()
                     if self.clients.contains(where: { $0.processIdentifier != pid }) {
-                        self.start.isHidden = false
-                        self.state.title = "ChatGPT 已由其他方式启动"
+                        self.busy = false
+                        self.message = "客户端已由其他方式启动"
                     } else {
                         self.launch()
                     }
                 } else if Date() > deadline {
                     t.invalidate()
-                    self.start.isHidden = false
-                    self.state.title = "ChatGPT 尚未退出"
+                    self.busy = false
+                    self.message = "客户端尚未退出"
                 }
             }
         } else {
@@ -190,16 +283,13 @@ private final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func launch() {
-        state.title = "正在接入 Codex"
+        message = "正在接入 Codex"
         do {
             guard let executable, let resources = Bundle.main.resourceURL else { throw ClientError.missingResources }
             let client = try Client(app: executable)
             bridge = Bridge(client: client, home: home, resources: resources)
-            toggle.isHidden = false
-            // Keep the private pipe alive for the lifetime of the client.
-            quit.title = "关闭 ChatGPT 后可退出 PawPeek"
-            quit.action = nil
-            quit.keyEquivalent = ""
+            busy = false
+            enabled = true
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
                 var code: Int32 = 0
                 if waitpid(client.pid, &code, WNOHANG) == client.pid {
@@ -211,8 +301,8 @@ private final class Controller: NSObject, NSApplicationDelegate {
             }
             refresh()
         } catch {
-            state.title = "启动失败，请检查 Codex 客户端安装位置"
-            start.isHidden = false
+            message = "启动失败，请检查 Codex 客户端安装位置"
+            busy = false
         }
     }
 
@@ -220,43 +310,19 @@ private final class Controller: NSObject, NSApplicationDelegate {
         bridge = nil
         timer = nil
         refreshing = false
-        guard automatic.state == .on else { NSApp.terminate(nil); return }
-        toggle.isHidden = true
-        quit.title = "退出 PawPeek"
-        quit.action = #selector(NSApplication.terminate(_:))
-        quit.keyEquivalent = "q"
-        standby()
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let bridge, enabled {
-            worker.async { bridge.clear() }
-        } else if clients.isEmpty && bridge == nil {
-            connect()
-        } else {
-            status.button?.performClick(nil)
-        }
-        return false
-    }
-
-    @objc private func toggleMeter() {
-        enabled.toggle()
-        toggle.state = enabled ? .on : .off
-        if enabled {
-            refresh()
-        } else if let bridge {
-            state.title = "已暂停显示"
-            status.button?.toolTip = "PawPeek · 已暂停显示"
-            worker.async { bridge.clear() }
-        }
+        message = ""
+        detect()
+        if !installed && window?.isVisible != true { NSApp.terminate(nil) }
     }
 
     private func refresh() {
-        guard enabled, !refreshing, let bridge else { return }
+        guard installed, enabled, !refreshing, let bridge else { return }
         refreshing = true
+        let status = MainActor.assumeIsolated { updates.status }
         worker.async {
+            let result = try? bridge.refresh(status: status)
             let message: String
-            if let count = try? bridge.refresh() {
+            if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"
             } else {
                 message = "连接中断，正在重试"
@@ -264,10 +330,14 @@ private final class Controller: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard self.bridge === bridge else { return }
                 self.refreshing = false
-                if self.enabled && self.state.title != message {
-                    self.state.title = message
-                    self.status.button?.toolTip = "PawPeek · " + message
+                guard self.installed, self.enabled else { return }
+                if self.message != message {
+                    self.message = message
                     self.log.notice("\(message, privacy: .public)")
+                }
+                if let tag = result?.upgrade, let current = self.updates.status, tag == current.latest, !current.busy {
+                    self.showWindow()
+                    self.updates.checkNow()
                 }
             }
         }
@@ -281,8 +351,10 @@ if CommandLine.arguments.contains("--self-check") {
           let dir = bundle.resourceURL,
           let layout = try? String(contentsOf: dir.appendingPathComponent("InlineLayout.js"), encoding: .utf8),
           layout.contains("globalThis.pawPeek ="),
+          bundle.url(forResource: "Sparkline", withExtension: "js") != nil,
           let meter = try? String(contentsOf: dir.appendingPathComponent("Pixel.js"), encoding: .utf8),
-          meter.contains("data:image/webp;base64,"),
+          meter.contains("companionArt"),
+          NSImage(contentsOf: dir.appendingPathComponent("Companions.webp")) != nil,
           bundle.url(forResource: "PawPeek", withExtension: "icns") != nil
     else { exit(1) }
     print("PawPeek resources OK")

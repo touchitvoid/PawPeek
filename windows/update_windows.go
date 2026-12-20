@@ -7,27 +7,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sync/atomic"
-	"syscall"
 	"unsafe"
 )
 
-var checking atomic.Bool
+type updateStatus struct {
+	Current string `json:"current"`
+	Latest  string `json:"latest"`
+	Busy    bool   `json:"busy"`
+}
 
-func checkForUpdates(manual bool) (string, error) {
+func (t *installer) checkForUpdates(manual bool) (string, error) {
 	if repository == "" {
-		if manual {
-			return "", errors.New("未配置更新仓库")
-		}
-		return "", nil
+		return "", errors.New("未配置更新仓库")
 	}
-	if !checking.CompareAndSwap(false, true) {
-		if manual {
-			return "正在检查更新，请稍后重试。", nil
-		}
-		return "", nil
-	}
-	defer checking.Store(false)
 	arch := runtime.GOARCH
 	if arch == "amd64" {
 		arch = "x64"
@@ -35,27 +27,34 @@ func checkForUpdates(manual bool) (string, error) {
 	name := appName + "-Windows-" + arch + ".exe"
 	release, err := getLatest(repository)
 	if err != nil {
+		if errors.Is(err, invalidRelease) {
+			t.updates.Store(nil)
+		}
 		return "", err
 	}
 	next, err := release.update(version, name)
-	if err != nil {
-		return "", err
-	}
-	if next == nil {
+	if err != nil || next == nil {
+		t.updates.Store(nil)
+		if err != nil {
+			return "", err
+		}
 		if manual {
 			return "已是最新版本 " + version, nil
 		}
 		return "", nil
 	}
+	t.updates.Store(&updateStatus{Current: version, Latest: release.Tag, Busy: true})
 	if !manual {
-		return "发现新版 " + release.Tag + "，点击检查更新下载", nil
+		return "", nil
 	}
-	title, _ := syscall.UTF16PtrFromString(appName + " · 检查更新")
-	msg, _ := syscall.UTF16PtrFromString(fmt.Sprintf("从 GitHub 的 %s 下载 %s %s？\n下载后将校验文件，退出后可用新版替换旧文件。", repository, appName, release.Tag))
-	choice, _, _ := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x124)
+	title := wide(appName + " · 检查更新")
+	msg := wide(fmt.Sprintf("从 GitHub 的 %s 下载 %s %s？\n下载后将校验文件，退出后可用新版替换旧文件。", repository, appName, release.Tag))
+	const confirm = 0x10124 // MB_SETFOREGROUND | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_YESNO
+	choice, _, _ := user.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), confirm)
 	if choice != 6 {
 		return "", nil
 	}
+	t.post(func() { setText(t.update, "下载中…") })
 	body, err := fetchRelease("https://github.com/" + repository + "/releases/download/" + release.Tag + "/" + name)
 	if err != nil {
 		return "", err

@@ -1,6 +1,35 @@
+const pulseMetrics = {
+  tps: ['输出速度', '本轮平均', 'tok/s', 'M1 9h3l2-7 4 12 2-7 1 2h2'],
+  firstReplyMs: ['首字延迟', '首条可见回复', '', 'M8 3.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11ZM6 1h4M8 6v3l2 1'],
+  cache: ['缓存命中率', '最近一次请求', '%', 'M14 7a6 6 0 1 0-1 4M14 3v4h-4M5.5 8l2 2 3-3.5'],
+  sessionTokens: ['累计用量', '当前会话', 'tokens', 'M1.5 5 8 1.5 14.5 5 8 8.5ZM1.5 8 8 11.5 14.5 8M1.5 11 8 14.5 14.5 11'],
+  contextTokens: ['上下文用量', '最近一次请求', 'tokens', 'M2 2.5h12v9H8l-4 3v-3H2ZM5 6h6M5 8.5h3'],
+  context: ['上下文占用率', '当前会话', '%', 'M6 2a6 6 0 1 0 8 8H6ZM9 1.5V7h5.5A5.5 5.5 0 0 0 9 1.5Z'],
+  input: ['输入量', '最近一次请求', 'tokens', 'M8 14V2m-5 5 5-5 5 5'],
+  output: ['输出量', '本轮累计', 'tokens', 'M8 2v12m-5-5 5 5 5-5']
+};
+
+function pulseIcon(parent, path) {
+  const doc = parent.ownerDocument;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(svgNS, 'svg');
+  svg.setAttribute('class', 'mark');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const shape = doc.createElementNS(svgNS, 'path');
+  shape.setAttribute('d', path);
+  shape.setAttribute('fill', 'none');
+  shape.setAttribute('stroke', 'currentColor');
+  shape.setAttribute('stroke-width', '1.6');
+  shape.setAttribute('stroke-linejoin', 'round');
+  shape.setAttribute('stroke-linecap', 'round');
+  svg.append(shape);
+  parent.append(svg);
+  return shape;
+}
+
 function renderPulse(shadowRoot, data) {
   const doc = shadowRoot.ownerDocument;
-  const svgNS = 'http://www.w3.org/2000/svg';
   const valid = n => Number.isFinite(n) && n >= 0;
   const percent = n => !valid(n) ? '—' : n >= .9995 && n < 1 ? '<100%' : (n * 100).toFixed(1) + '%';
   function tokens(n, exact = false) {
@@ -51,24 +80,65 @@ function renderPulse(shadowRoot, data) {
       :host([data-focused]) .speed .mark { color:#7555c8; }
       @media (prefers-reduced-motion:reduce) { .pulse::after { transition:none; } }
       .unit { display:flex; align-items:center; justify-content:center; flex:1 1 auto; min-width:0; height:100%; pointer-events:auto;
-        gap:5px; padding:0 10px; box-sizing:border-box; position:relative; }
-      .unit + .unit::before { content:""; position:absolute; left:0; height:11px; width:1px; background:#e3e5e9; }
+        gap:5px; box-sizing:border-box; position:relative; }
+      .unit + .unit::before { content:""; position:absolute; left:0; height:11px; width:1px; background:#e3e5e9; pointer-events:none; }
       .value { font-weight:700; font-variant-numeric:tabular-nums; color:#20252b; }
       .firstTime { min-width:4.5ch; text-align:center; }
-      .good { color:#087c47; } .warn { color:#af7600; } .bad { color:#ce2e33; } .empty { color:#858a91; }
+      .good { color:#219b61; } .warn { color:#af7600; } .bad { color:#ce2e33; } .empty { color:#858a91; }
       .mark { display:block; flex:none; width:13px; height:13px; }
-      .io { gap:4px; } .io .value + .mark { margin-left:4px; }
-      .compact { display:none }
-      @container (max-width:840px) { .pulse { --preferred:644px; } .suffix { display:none; } .unit { padding:0 8px; } }
-      @container (max-width:765px) { .unit { padding:0 7px; gap:4px; } }
+      button { font:inherit; color:inherit; border:0; padding:0; background:none; cursor:pointer; pointer-events:auto; }
+      button:focus-visible { outline:2px solid #8671d7; outline-offset:-2px; }
+      [data-metric] { display:flex; align-items:center; justify-content:center; gap:inherit;
+        flex:auto; min-width:0; height:100%; padding-inline:var(--pad,8px); border:2px solid transparent;
+        border-radius:10px; background-clip:padding-box; transition:background-color 140ms ease; }
+      [data-metric]:hover, [data-metric][aria-expanded=true] { background-color:#f3f2f9; }
+      .unit.context, .unit.io { gap:0; }
+      .context button, .io button { padding-inline:5px; gap:4px; }
+      .dot { width:0; display:flex; justify-content:center; pointer-events:none; }
+      .notify { position:absolute; z-index:2; top:-10px; right:-9px; width:22px; height:22px; border-radius:50%; }
+      .notify::after { content:""; position:absolute; inset:6px; border:1px solid white; border-radius:50%;
+        background:#fa4953; box-shadow:0 1px 3px #ed243738; }
+      .notify:hover::after,.notify[aria-expanded=true]::after { box-shadow:0 0 0 4px #f94a5421; }
+      .detail { position:fixed; inset:auto; margin:0; padding:8px 12px; box-sizing:border-box;
+        width:min(216px,100vw - 12px); border:1px solid #e7e8ee; border-radius:13px;
+        pointer-events:auto; overflow:visible; background:white; box-shadow:0 6px 18px #26204314,0 1px 3px #26204309;
+        font:400 12px/1.3 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+        font-variant-numeric:tabular-nums; color:#30323d; direction:ltr; }
+      .detail.updating { width:min(202px,100vw - 12px); padding-block:9px; }
+      .card { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 4px;
+        grid-template-rows:20px 28px 16px; }
+      .card header { display:flex; align-items:center; gap:5px; font-weight:600; white-space:nowrap; }
+      .card .mark { color:var(--accent); width:14px; height:14px; }
+      .card small { color:#797f8c; font-size:10.5px; font-weight:400; }
+      .card strong { font-size:16px; font-weight:650; }
+      .card .reading { white-space:nowrap; text-align:right; color:var(--accent); }
+      .reading small { margin-left:3px; }
+      .card .plot, .card .placeholder { grid-area:2/1/3/-1; }
+      .card .plot { width:100%; height:28px; color:var(--accent); }
+      .card .placeholder { justify-self:center; }
+      .card .scope { grid-column:1/-1; }
+      .updating .card { grid-template-rows:auto auto; }
+      .updating header { white-space:normal; overflow-wrap:anywhere; }
+      .updating .scope { grid-column:1; }
+      .updating .upgrade { grid-area:1/2/3/3; }
+      .card .upgrade { border-radius:7px; padding:6px 9px; background:#7054ca; color:white; font-size:11px; font-weight:600; }
+      .card .upgrade:disabled { opacity:.55; cursor:default; }
+      .card .upgrade:hover:not(:disabled) { background:#6043bb; }
+      .card [hidden], .updating :is(.reading,.plot,.placeholder,.mark) { display:none; }
+      @media (max-width:227px) { .detail { padding-inline:8px; } .card strong { font-size:14px; }
+        .card header .mark { display:none; } .card .upgrade { padding-inline:7px; } }
+      @media (max-width:204px) { .card header { font-size:11px; } .reading .tokens { display:none; } }
+      .compact, .context .short { display:none; }
+      @container (max-width:840px) { .pulse { --preferred:644px; } .suffix { display:none; } .unit { --pad:6px; } }
+      @container (max-width:765px) { .unit { --pad:5px; gap:4px; } }
       @container (max-width:715px) { .pulse { --preferred:524px; } .io { display:none; } }
-      @container (max-width:585px) { .pulse { --preferred:456px; } .contextCount,.dot { display:none; } }
+      @container (max-width:585px) { .pulse { --preferred:456px; } .context .count,.dot { display:none; } .context .short { display:inline; } }
       @container (max-width:520px) { .pulse { --preferred:404px; } .speed .mark,.full { display:none; } .compact { display:block; }
-        .unit { padding:0 5px; gap:3px; } }
+        .unit { --pad:3px; gap:3px; } }
       @container (max-width:470px) { .pulse { --preferred:316px; } .context { display:none; } }
       @container (max-width:370px) { .pulse { --preferred:232px; } .session { display:none; } }
       @container (max-width:275px) { .pulse { --preferred:160px; } .cache { display:none; } }
-      @container (max-width:205px) { .unit { padding:0 3px; font-size:11px; } .firstTime { min-width:0; } }
+      @container (max-width:205px) { .unit { --pad:1px; font-size:11px; } .firstTime { min-width:0; } }
       @container (max-width:175px) { .rate { display:none; } }
     `;
     const box = doc.createElement('div');
@@ -86,12 +156,20 @@ function renderPulse(shadowRoot, data) {
     box.append(companions, bar);
     shadowRoot.append(style, box);
 
-    function unit(name, title) {
+    function metric(parent, key) {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.dataset.metric = key;
+      button.setAttribute('aria-expanded', 'false');
+      parent.append(button);
+      return button;
+    }
+    function unit(name, title, key) {
       const group = doc.createElement('div');
       group.className = 'unit ' + name;
-      group.title = title;
+      if (title) group.setAttribute('aria-description', title);
       bar.append(group);
-      return group;
+      return key ? metric(group, key) : group;
     }
     function label(parent, text, cls = '') {
       const span = doc.createElement('span');
@@ -99,46 +177,37 @@ function renderPulse(shadowRoot, data) {
       span.textContent = text;
       parent.append(span);
     }
-    function icon(parent, path) {
-      const svg = doc.createElementNS(svgNS, 'svg');
-      svg.setAttribute('class', 'mark');
-      svg.setAttribute('viewBox', '0 0 16 16');
-      svg.setAttribute('aria-hidden', 'true');
-      const shape = doc.createElementNS(svgNS, 'path');
-      shape.setAttribute('d', path);
-      shape.setAttribute('fill', 'none');
-      shape.setAttribute('stroke', 'currentColor');
-      shape.setAttribute('stroke-width', '1.6');
-      shape.setAttribute('stroke-linejoin', 'round');
-      shape.setAttribute('stroke-linecap', 'round');
-      svg.append(shape);
-      parent.append(svg);
-    }
-    const speed = unit('speed', '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。');
-    icon(speed, 'M1 9h3l2-7 4 12 2-7 1 2h2');
+    const speed = unit('speed', '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。', 'tps');
+    pulseIcon(speed, pulseMetrics.tps[3]);
     label(speed, '', 'value tps');
     label(speed, 'TPS', 'rate');
-    const first = unit('first', '');
+    const first = unit('first', '', 'firstReplyMs');
     label(first, '首字');
     label(first, '', 'value firstTime');
-    const cache = unit('cache', '最近一次请求的缓存命中率');
+    const cache = unit('cache', '最近一次请求的缓存命中率', 'cache');
     label(cache, '缓存', 'word');
     label(cache, '', 'value hit');
-    const total = unit('session', '当前会话累计输入与输出，含缓存');
+    const total = unit('session', '当前会话累计输入与输出，含缓存', 'sessionTokens');
     label(total, '已用', 'word');
     label(total, '', 'value full');
     label(total, '', 'value compact');
     label(total, 'tokens', 'suffix');
     const context = unit('context', '');
-    label(context, '上下文');
-    label(context, '', 'value contextCount');
+    const count = metric(context, 'contextTokens');
+    count.className = 'count';
+    label(count, '上下文');
+    label(count, '', 'value contextCount');
     label(context, '·', 'dot');
-    label(context, '', 'value occupied');
+    const ratio = metric(context, 'context');
+    label(ratio, '上下文', 'short');
+    label(ratio, '', 'value occupied');
     const io = unit('io', '↑ 最近输入　↓ 本轮输出');
-    icon(io, 'M8 14V2m-5 5 5-5 5 5');
-    label(io, '', 'value input');
-    icon(io, 'M8 2v12m-5-5 5 5 5-5');
-    label(io, '', 'value output');
+    const incoming = metric(io, 'input');
+    const outgoing = metric(io, 'output');
+    pulseIcon(incoming, pulseMetrics.input[3]);
+    label(incoming, '', 'value input');
+    pulseIcon(outgoing, pulseMetrics.output[3]);
+    label(outgoing, '', 'value output');
   }
 
   bar.hidden = false;
@@ -146,12 +215,12 @@ function renderPulse(shadowRoot, data) {
   const firstGroup = bar.querySelector('.first');
   const firstHint = '本轮开始到首条可见回复开始的耗时，首段消息完成后更新。' +
     (valid(firstTokenMs) ? '模型首个 token 用时 ' + latency(firstTokenMs) + '。' : '');
-  if (firstGroup.title !== firstHint) firstGroup.title = firstHint;
+  if (firstGroup.ariaDescription !== firstHint) firstGroup.ariaDescription = firstHint;
   const contextGroup = bar.querySelector('.context');
   const remaining = data.window > 0 && valid(contextTokens) ? Math.max(0, data.window - contextTokens) : null;
   const hint = remaining == null ? '上下文已用量与占用率' : '上下文剩余约 ' + remaining.toLocaleString('en-US') + ' tokens';
   const title = hint + '，剩余 10% 到 30% 为黄，低于 10% 为红';
-  if (contextGroup.title !== title) contextGroup.title = title;
+  if (contextGroup.ariaDescription !== title) contextGroup.ariaDescription = title;
   const cacheTone = !valid(cache) ? 'empty' : cache < .5 ? 'bad' : cache < .9 ? 'warn' : 'good';
   const ctxTone = !valid(context) ? 'empty' : context > .9 ? 'bad' : context >= .7 ? 'warn' : 'good';
   function update(key, text, tone = '') {
@@ -175,4 +244,177 @@ function renderPulse(shadowRoot, data) {
   update('occupied', percent(context), ctxTone);
   update('input', tokens(input), valid(input) ? '' : 'empty');
   update('output', tokens(output), valid(output) ? '' : 'empty');
+}
+
+function pulseDetails(root) {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView;
+  const bar = root.querySelector('.pulse');
+  function add(parent, tag, cls = '') {
+    const node = doc.createElement(tag);
+    node.className = cls;
+    if (tag === 'button') node.type = 'button';
+    parent.append(node);
+    return node;
+  }
+
+  // A manual top-layer popover stays inside the isolated UI but escapes clipped footers.
+  const panel = add(root, 'div', 'detail');
+  panel.popover = 'manual';
+  panel.setAttribute('role', 'group');
+  const card = add(panel, 'div', 'card');
+  const header = add(card, 'header');
+  const mark = pulseIcon(header, '');
+  const title = add(header, 'span');
+  const reading = add(card, 'span', 'reading');
+  const value = add(reading, 'strong');
+  const unit = add(reading, 'small');
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'plot');
+  svg.setAttribute('aria-hidden', 'true');
+  card.append(svg);
+  const placeholder = add(card, 'small', 'placeholder');
+  const note = add(card, 'small', 'scope');
+  const upgrade = add(card, 'button', 'upgrade');
+  upgrade.title = '确认后下载并校验，需手动安装';
+  const dot = add(bar, 'button', 'notify');
+  dot.hidden = true;
+  dot.setAttribute('aria-expanded', 'false');
+
+  let history = new PulseHistory();
+  let active, events, leaveTimer, version, requested;
+  const resize = new ResizeObserver(position);
+
+  function close() {
+    clearTimeout(leaveTimer);
+    if (!active) return;
+    active.setAttribute('aria-expanded', 'false');
+    active = null;
+    events.abort();
+    resize.disconnect();
+    if (panel.matches(':popover-open')) panel.hidePopover();
+  }
+
+  function position() {
+    if (!active) return;
+    const box = active.getBoundingClientRect();
+    if (!box.width || !panel.matches(':popover-open') || box.bottom < 0 || box.top > win.innerHeight) return close();
+    const width = panel.offsetWidth, height = panel.offsetHeight;
+    const x = Math.max(6, Math.min(box.left + box.width / 2 - width / 2, win.innerWidth - width - 6));
+    const above = (active === dot ? box.top : bar.getBoundingClientRect().top) - height - 6;
+    const y = above >= 6 ? above : Math.min(box.bottom + 6, win.innerHeight - height - 6);
+    panel.style.left = Math.round(x) + 'px';
+    panel.style.top = Math.max(6, Math.round(y)) + 'px';
+  }
+
+  function paint() {
+    const update = active === dot;
+    upgrade.hidden = !update;
+    panel.classList.toggle('updating', update);
+    if (update) {
+      title.textContent = '新版 ' + version.latest;
+      note.textContent = '当前 v' + version.current;
+      upgrade.disabled = !!(version.busy || requested);
+      upgrade.textContent = upgrade.disabled ? '处理中…' : '立即升级';
+    } else {
+      const key = active.dataset.metric;
+      const [name, scope, suffix, path] = pulseMetrics[key];
+      const source = active.querySelector('.compact, .value:not(.full)');
+      const text = source.textContent;
+      const size = text.match(/(?:ms|s|%)$/)?.[0] ?? '';
+      const count = history.draw(svg, key);
+      mark.setAttribute('d', path);
+      title.textContent = name;
+      note.textContent = scope;
+      placeholder.hidden = count > 1;
+      placeholder.textContent = count ? '等待下一条记录' : '暂无数据';
+      value.textContent = size ? text.slice(0, -size.length) : text;
+      unit.textContent = text === '—' ? '' : size || suffix;
+      unit.classList.toggle('tokens', suffix === 'tokens');
+      const accent = source.matches('.good,.warn,.bad,.empty') ? win.getComputedStyle(source).color :
+        key === 'tps' ? '#219b61' : '#7861c9';
+      card.style.setProperty('--accent', accent);
+    }
+    position();
+  }
+
+  function open(button) {
+    clearTimeout(leaveTimer);
+    if (active === button) return;
+    close();
+    active = button;
+    active.setAttribute('aria-expanded', 'true');
+    panel.showPopover();
+    paint();
+    events = new AbortController();
+    const options = { capture: true, signal: events.signal };
+    doc.addEventListener('pointerdown', event => {
+      if (!event.composedPath().includes(root.host)) close();
+    }, options);
+    doc.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        if (panel.contains(root.activeElement)) active.focus({preventScroll: true});
+        close();
+      }
+    }, options);
+    doc.addEventListener('scroll', position, options);
+    win.addEventListener('resize', position, options);
+    win.addEventListener('blur', close, options);
+    resize.observe(active);
+    resize.observe(panel);
+  }
+
+  for (const button of bar.querySelectorAll('[data-metric]')) {
+    button.setAttribute('aria-label', pulseMetrics[button.dataset.metric][0] + '趋势');
+    button.addEventListener('click', () => active === button ? close() : open(button));
+  }
+  // Keep the editor's selection intact when clicking the meter.
+  for (const element of [bar, panel]) {
+    element.addEventListener('mousedown', event => event.preventDefault());
+    element.addEventListener('click', event => event.stopPropagation());
+  }
+  function openUpdate() {
+    if (version) open(dot);
+  }
+  dot.addEventListener('pointerenter', openUpdate);
+  dot.addEventListener('click', openUpdate);
+  dot.addEventListener('focus', openUpdate);
+  panel.addEventListener('focusout', event => {
+    if (active === dot && !root.contains(event.relatedTarget)) close();
+  });
+  for (const element of [dot, panel]) {
+    element.addEventListener('pointerenter', () => clearTimeout(leaveTimer));
+    element.addEventListener('pointerleave', () => {
+      if (active === dot) leaveTimer = setTimeout(close, 250);
+    });
+  }
+  upgrade.addEventListener('click', event => {
+    if (!event.isTrusted || active !== dot || !version || version.busy || requested) return;
+    requested = version.latest;
+    paint();
+  });
+
+  return {
+    close,
+    reset() {
+      close();
+      history = new PulseHistory();
+      version = requested = undefined;
+      dot.hidden = true;
+    },
+    update(data, next) {
+      history.record(data);
+      version = next;
+      dot.hidden = !version;
+      if (version && dot.ariaLabel !== '升级 PawPeek 至 ' + version.latest) dot.ariaLabel = '升级 PawPeek 至 ' + version.latest;
+      if (active === dot && !version) close();
+      if (active) paint();
+    },
+    takeUpgrade() {
+      const tag = requested;
+      requested = undefined;
+      if (tag && version?.latest === tag && !version.busy) return tag;
+    }
+  };
 }

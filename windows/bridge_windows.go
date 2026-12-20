@@ -37,14 +37,15 @@ type meterPage struct {
 }
 
 type pipeBridge struct {
-	sequence int
-	commands chan []byte
-	replies  chan cdpReply
-	done     <-chan struct{}
-	pages    map[string]*meterPage
+	installer *installer
+	sequence  int
+	commands  chan []byte
+	replies   chan cdpReply
+	done      <-chan struct{}
+	pages     map[string]*meterPage
 }
 
-func runClient(executable, home string, status func(string), enabled func() bool) error {
+func (t *installer) runClient(executable string, status func(string)) error {
 	if !filepath.IsAbs(executable) || len(filepath.VolumeName(executable)) != 2 || !strings.EqualFold(filepath.Ext(executable), ".exe") {
 		return errors.New("请选择本机上的 Codex 客户端")
 	}
@@ -71,7 +72,8 @@ func runClient(executable, home string, status func(string), enabled func() bool
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b := &pipeBridge{
-		commands: make(chan []byte), replies: make(chan cdpReply),
+		installer: t,
+		commands:  make(chan []byte), replies: make(chan cdpReply),
 		done: ctx.Done(), pages: make(map[string]*meterPage),
 	}
 	exited := make(chan error, 1)
@@ -94,8 +96,8 @@ func runClient(executable, home string, status func(string), enabled func() bool
 	previous := ""
 	for {
 		message := "已暂停显示"
-		if enabled() {
-			count, ok := b.refresh(home)
+		if t.enabled.Load() {
+			count, ok := b.refresh(t.home)
 			switch {
 			case !ok:
 				message = "调试管道未响应，正在重试"
@@ -123,7 +125,7 @@ func runClient(executable, home string, status func(string), enabled func() bool
 				status("调试管道已断开，等待客户端退出")
 				waitErr = <-exited
 			}
-			if !connected && enabled() {
+			if !connected && t.enabled.Load() {
 				return errors.New("未能接入，请先完全退出已打开的 Codex，再重新启动")
 			}
 			return waitErr
@@ -278,13 +280,24 @@ func (b *pipeBridge) detach(id string) {
 
 func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool) {
 	for range 2 {
-		args, err := json.Marshal([]any{page.key, page.reader.read(home, page.key)})
+		update := b.installer.updates.Load()
+		args, err := json.Marshal([]any{page.key, page.reader.read(home, page.key), update})
 		var state struct {
 			Key     *string
 			Mounted bool
+			Upgrade string
 		}
 		if err != nil || !b.evaluate(page, "globalThis.pawPeek.refresh(..."+string(args)+")", &state) || state.Key == nil {
 			return false, false
+		}
+		if update != nil && !update.Busy && state.Upgrade == update.Latest {
+			t := b.installer
+			t.post(func() {
+				// Another window or the installer may have started a check since refresh.
+				if t.enabled.Load() && t.updates.Load() == update {
+					t.checkUpdates(true)
+				}
+			})
 		}
 		if *state.Key == page.key {
 			return state.Mounted, true

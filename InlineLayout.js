@@ -19,7 +19,7 @@ function attachPulse(render) {
     host.setAttribute("data-paw-peek", "");
     host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;padding-bottom:calc(var(--spacing,4px) * 1.5);pointer-events:none!important";
     const shadow = host.attachShadow({ mode: "open" });
-    let thread = "", pending = null, disposed = false;
+    let thread = "", pending = null, details = null, disposed = false;
 
     function syncFocus() {
         const editor = document.activeElement;
@@ -64,6 +64,7 @@ function attachPulse(render) {
     function clear() {
         thread = "";
         pending = null;
+        details?.reset();
         host.remove();
     }
 
@@ -71,7 +72,10 @@ function attachPulse(render) {
         if (!thread || disposed) return;
         if (current !== thread) return clear();
         const row = composerRow();
-        if (!row) return host.remove();
+        if (!row) {
+            details?.close();
+            return host.remove();
+        }
         // The queue overlaps the top of the card. Keep the native rail and card adjacent.
         let anchor = row;
         for (let prev = row.previousElementSibling; prev; prev = prev.previousElementSibling) {
@@ -80,13 +84,16 @@ function attachPulse(render) {
             anchor = prev;
         }
         if (host.nextElementSibling !== anchor) {
+            details?.close();
             const prior = anchor.previousElementSibling;
             if (prior?.hasAttribute("data-paw-peek")) prior.replaceWith(host);
             else anchor.before(host);
             syncFocus();
         }
         if (pending !== null) {
-            render(shadow, pending);
+            render(shadow, pending.data);
+            details ??= pulseDetails(shadow);
+            details.update(pending.data, pending.version);
             pending = null;
         }
     }
@@ -97,7 +104,8 @@ function attachPulse(render) {
         if (records.some(record => {
             const node = record.target;
             if (record.type === "attributes") {
-                return record.attributeName === "data-response-update-thread" || node.contains(host) || hasMarker(node);
+                return record.attributeName === "data-response-update-thread" || node.contains(host) ||
+                    (node.parentElement === host.parentElement && node === pulseInputRow(host)) || hasMarker(node);
             }
             return !host.isConnected || node === host.parentElement || node.nodeName === "TITLE" ||
                 [...record.addedNodes, ...record.removedNodes].some(hasMarker);
@@ -109,12 +117,14 @@ function attachPulse(render) {
     });
 
     return {
-        update(data, current = pulseThread()) {
+        update(data, current = pulseThread(), version = null) {
             if (disposed) return;
             if (data == null || !current) return clear();
+            if (thread !== current) details?.reset();
             thread = current;
-            pending = data;
+            pending = {data, version};
             sync(current);
+            return details?.takeUpgrade();
         },
         dispose() {
             disposed = true;
@@ -150,12 +160,12 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data) {
+        refresh(expected, data, version) {
             const current = pulseThread();
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = current && current === expected && (data ?? (local ? {} : null));
-            view.update(visible || null, current);
+            const upgrade = view.update(visible || null, current, version);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");
@@ -170,7 +180,7 @@ function installPulse() {
             const mounted = !!(bar?.height && bar.width && companions?.naturalWidth && !host.closest(composerSurface) &&
                 art.bottom >= bar.top && art.bottom <= bar.top + 6 && bar.bottom < edge &&
                 (!pill || !pulseVisible(pill) || pill.getBoundingClientRect().bottom < art.top));
-            return {key: current, mounted};
+            return {key: current, mounted, upgrade};
         },
         dispose() {
             clearTimeout(expiry);

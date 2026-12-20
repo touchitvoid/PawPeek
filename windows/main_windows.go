@@ -7,21 +7,23 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
-const trayTitle = "趴趴喵 · PawPeek"
+const windowName = "PawPeek.Installer"
 
 var (
-	trayKernel = syscall.NewLazyDLL("kernel32.dll")
-	trayShell  = syscall.NewLazyDLL("shell32.dll")
-	trayUser   = syscall.NewLazyDLL("user32.dll")
+	kernel = syscall.NewLazyDLL("kernel32.dll")
+	shell  = syscall.NewLazyDLL("shell32.dll")
+	user   = syscall.NewLazyDLL("user32.dll")
 )
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--self-check" {
 		if appName == "" || !stableVersion.MatchString(version) ||
 			!strings.Contains(pulseScript, "function installPulse(") ||
+			!strings.Contains(pulseScript, "class PulseHistory") ||
 			!strings.Contains(pulseScript, "function renderPulse(") ||
 			!strings.Contains(pulseScript, "data:image/webp;base64,UklGR") ||
 			!sqliteAvailable() {
@@ -32,15 +34,29 @@ func main() {
 	}
 
 	runtime.LockOSThread()
+	launch := len(os.Args) > 1 && os.Args[1] == launchArg
 	name, _ := syscall.UTF16PtrFromString(`Local\io.github.touchitvoid.PawPeek`)
-	mutex, _, err := trayKernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(name)))
+	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if mutex == 0 {
 		showMessage(0, "无法创建单实例锁。")
 		return
 	}
 	defer syscall.CloseHandle(syscall.Handle(mutex))
 	if err == syscall.ERROR_ALREADY_EXISTS {
-		showMessage(0, "趴趴喵已在运行，请在通知区域点击猫爪。")
+		// The first process may still be creating its window.
+		for range 20 {
+			window, _, _ := user.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(wide(windowName))), 0)
+			if window != 0 {
+				user.NewProc("ShowWindowAsync").Call(window, 9) // SW_RESTORE
+				user.NewProc("SetForegroundWindow").Call(window)
+				if launch {
+					user.NewProc("PostMessageW").Call(window, wmLaunch, 0, 0)
+				}
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		showMessage(0, "PawPeek 已在运行，请稍后重试。")
 		return
 	}
 
@@ -53,15 +69,20 @@ func main() {
 		}
 		home = filepath.Join(dir, ".codex")
 	}
-	if err := runTray(home); err != nil {
+	if err := runInstaller(home, launch); err != nil {
 		showMessage(0, err.Error())
 	}
 }
 
+func wide(s string) *uint16 {
+	p, _ := syscall.UTF16PtrFromString(s)
+	return p
+}
+
 // Ask Windows for this user's registered packages, including those installed on other drives.
 func packageApps(family string) []string {
-	list := trayKernel.NewProc("GetPackagesByPackageFamily")
-	path := trayKernel.NewProc("GetPackagePathByFullName")
+	list := kernel.NewProc("GetPackagesByPackageFamily")
+	path := kernel.NewProc("GetPackagePathByFullName")
 	if list.Find() != nil || path.Find() != nil {
 		return nil
 	}
@@ -95,7 +116,7 @@ func installRoots() []string {
 	// CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86, CSIDL_LOCAL_APPDATA.
 	for _, id := range []uintptr{0x26, 0x2a, 0x1c} {
 		var dir [260]uint16
-		code, _, _ := trayShell.NewProc("SHGetFolderPathW").Call(0, id, 0, 0, uintptr(unsafe.Pointer(&dir[0])))
+		code, _, _ := shell.NewProc("SHGetFolderPathW").Call(0, id, 0, 0, uintptr(unsafe.Pointer(&dir[0])))
 		if code == 0 {
 			root := syscall.UTF16ToString(dir[:])
 			if id == 0x1c {
@@ -130,7 +151,7 @@ func findClient(selected string) string {
 			continue
 		}
 		root, _ := syscall.UTF16PtrFromString(drive + `\`)
-		if kind, _, _ := trayKernel.NewProc("GetDriveTypeW").Call(uintptr(unsafe.Pointer(root))); kind != 3 { // DRIVE_FIXED
+		if kind, _, _ := kernel.NewProc("GetDriveTypeW").Call(uintptr(unsafe.Pointer(root))); kind != 3 { // DRIVE_FIXED
 			continue
 		}
 		for _, name := range []string{"Codex.exe", "ChatGPT.exe"} {

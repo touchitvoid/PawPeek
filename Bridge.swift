@@ -34,11 +34,11 @@ final class Bridge {
     }
 
     private func attach(to target: String) throws -> Page {
-        // Reopening the meter can pick up packaged UI changes without restarting ChatGPT.
-        let code = try ["InlineLayout.js", "Pixel.js"].map {
+        let code = try ["InlineLayout.js", "Sparkline.js", "Pixel.js"].map {
             try String(contentsOf: resources.appendingPathComponent($0), encoding: .utf8)
         }.joined(separator: "\n")
-        let script = "(() => {\n" + code + "\ninstallPulse(); return !!globalThis.pawPeek; })()"
+        let art = try Data(contentsOf: resources.appendingPathComponent("Companions.webp")).base64EncodedString()
+        let script = "(() => {\n" + code + "\nconst companionArt = 'data:image/webp;base64,\(art)';\ninstallPulse(); return !!globalThis.pawPeek; })()"
         let attach = try client.call("Target.attachToTarget", ["targetId": target, "flatten": true])
         guard let session = attach["sessionId"] as? String else { throw ClientError.rejected }
         do {
@@ -68,7 +68,7 @@ final class Bridge {
         for id in Array(pages.keys) { detach(id) }
     }
 
-    private func update(_ page: Page, retry: Bool = true) throws -> Bool {
+    private func update(_ page: Page, status: UpdateStatus?, upgrade: inout String?, retry: Bool = true) throws -> Bool {
         let now = Date()
         if !page.key.isEmpty && now >= page.nextLookup {
             page.source = Session.find(key: page.key, home: home)
@@ -78,27 +78,32 @@ final class Bridge {
         let encoder = JSONEncoder()
         let key = String(decoding: try encoder.encode(page.key), as: UTF8.self)
         let data = String(decoding: try encoder.encode(usage), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(" + key + "," + data + ")"
+        let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON))"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
+        }
+        if let status, !status.busy, state["upgrade"] as? String == status.latest {
+            upgrade = status.latest
         }
         if page.key != current {
             page.key = current
             page.source = nil
             page.nextLookup = .distantPast
             // Resolve the new thread immediately, bounded even during rapid navigation.
-            if retry && !current.isEmpty { return try update(page, retry: false) }
+            if retry && !current.isEmpty { return try update(page, status: status, upgrade: &upgrade, retry: false) }
             return false
         }
         return state["mounted"] as? Bool == true
     }
 
-    func refresh() throws -> Int {
+    func refresh(status: UpdateStatus?) throws -> (count: Int, upgrade: String?) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
         var live = Set<String>()
         var count = 0
+        var upgrade: String?
         for target in targets {
             guard target["type"] as? String == "page", let url = target["url"] as? String,
                   url.hasPrefix("app://-/"), let id = target["targetId"] as? String else { continue }
@@ -106,13 +111,13 @@ final class Bridge {
             do {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
-                if try update(page) { count += 1 }
+                if try update(page, status: status, upgrade: &upgrade) { count += 1 }
             } catch {
                 // Navigations invalidate the isolated world. Rebind only the affected window.
                 detach(id)
             }
         }
         for id in Set(pages.keys).subtracting(live) { detach(id) }
-        return count
+        return (count, upgrade)
     }
 }

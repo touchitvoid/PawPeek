@@ -21,6 +21,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
           node --check Pixel.js
+          node --check Sparkline.js
           node --check InlineLayout.js
           swiftc -target arm64-apple-macos13.0 -warnings-as-errors -typecheck *.swift
       - name: Build and verify disk image

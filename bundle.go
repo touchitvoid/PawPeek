@@ -9,6 +9,9 @@ import (
 //go:embed InlineLayout.js
 var layout string
 
+//go:embed Sparkline.js
+var sparkline string
+
 //go:embed Pixel.js
 var meter string
 
@@ -16,7 +19,7 @@ var meter string
 var companions []byte
 
 func Script() string {
-	return "(() => {\n" + layout + "\n" + meter +
+	return "(() => {\n" + layout + "\n" + sparkline + "\n" + meter +
 		"\nconst companionArt = 'data:image/webp;base64," + base64.StdEncoding.EncodeToString(companions) +
 		"';\ninstallPulse(); return !!globalThis.pawPeek; })()"
 }

@@ -14,10 +14,8 @@ work=$(mktemp -d "$PWD/build/app.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 app="$work/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp InlineLayout.js Pixel.js "assets/$name.icns" "$app/Contents/Resources/"
-companions=$(/usr/bin/base64 -i Companions.webp)
-printf '\nconst companionArt = "data:image/webp;base64,%s";\n' "$companions" >> "$app/Contents/Resources/Pixel.js"
-swiftc -target arm64-apple-macos13.0 -O Usage.swift Client.swift Bridge.swift Update.swift main.swift -o "$app/Contents/MacOS/$name"
+cp InlineLayout.js Sparkline.js Pixel.js Companions.webp "assets/$name.icns" "$app/Contents/Resources/"
+swiftc -target arm64-apple-macos13.0 -O Usage.swift Client.swift Bridge.swift Update.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,7 +29,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>LSFileQuarantineEnabled</key><true/>
   <key>LSUIElement</key><true/>
   <key>LSMultipleInstancesProhibited</key><true/>
   <key>PulseRepository</key><string>$repo</string>
