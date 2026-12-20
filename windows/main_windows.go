@@ -8,10 +8,14 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
-const windowName = "PawPeek.Installer"
+const (
+	windowName  = "PawPeek.Installer"
+	codexFamily = "OpenAI.Codex_2p2nqsd0c76g0"
+)
 
 var (
 	kernel = syscall.NewLazyDLL("kernel32.dll")
@@ -129,7 +133,10 @@ func installRoots() []string {
 }
 
 func findClient(selected string) string {
-	dirs := packageApps("OpenAI.Codex_2p2nqsd0c76g0")
+	dirs := packageApps(codexFamily)
+	if alias := desktopAlias(dirs, selected); alias != "" {
+		return alias
+	}
 	for _, root := range installRoots() {
 		if selected != "" {
 			// A custom install must still be an Electron app under a known program root.
@@ -146,12 +153,7 @@ func findClient(selected string) string {
 	}
 	dirs = append(dirs, packageApps("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0")...)
 	for _, dir := range dirs {
-		drive := filepath.VolumeName(dir)
-		if len(drive) != 2 || !filepath.IsAbs(dir) {
-			continue
-		}
-		root, _ := syscall.UTF16PtrFromString(drive + `\`)
-		if kind, _, _ := kernel.NewProc("GetDriveTypeW").Call(uintptr(unsafe.Pointer(root))); kind != 3 { // DRIVE_FIXED
+		if !fixedDrive(dir) {
 			continue
 		}
 		for _, name := range []string{"Codex.exe", "ChatGPT.exe"} {
@@ -167,6 +169,15 @@ func findClient(selected string) string {
 	return ""
 }
 
+func fixedDrive(path string) bool {
+	drive := filepath.VolumeName(path)
+	if len(drive) != 2 || !filepath.IsAbs(path) {
+		return false
+	}
+	kind, _, _ := kernel.NewProc("GetDriveTypeW").Call(uintptr(unsafe.Pointer(wide(drive + `\`))))
+	return kind == 3 // DRIVE_FIXED
+}
+
 // Opening the file directly avoids listing the protected WindowsApps directory.
 // Check its final path to reject symbolic links and directory junctions.
 func localExecutable(path string) bool {
@@ -179,4 +190,70 @@ func localExecutable(path string) bool {
 		return false
 	}
 	return strings.EqualFold(handlePath(f), path)
+}
+
+func desktopAlias(dirs []string, selected string) string {
+	if len(dirs) == 0 {
+		return ""
+	}
+	var local [260]uint16
+	// CSIDL_LOCAL_APPDATA. Never look up a desktop alias through PATH.
+	hr, _, _ := shell.NewProc("SHGetFolderPathW").Call(0, 0x1c, 0, 0, uintptr(unsafe.Pointer(&local[0])))
+	root := filepath.Join(syscall.UTF16ToString(local[:]), "Microsoft", "WindowsApps")
+	if hr != 0 || !fixedDrive(root) {
+		return ""
+	}
+	for _, base := range []string{filepath.Join(root, codexFamily), root} {
+		path := filepath.Join(base, "chatgpt-desktop.exe")
+		target := aliasTarget(path)
+		if target == "" {
+			continue
+		}
+		for _, dir := range dirs {
+			// A shortcut made by an older build may name the other EXE in the same package.
+			chatgpt := filepath.Join(dir, "ChatGPT.exe")
+			codex := filepath.Join(dir, "Codex.exe")
+			if !fixedDrive(dir) || (!strings.EqualFold(target, chatgpt) && !strings.EqualFold(target, codex)) {
+				continue
+			}
+			if selected == "" || strings.EqualFold(selected, path) ||
+				strings.EqualFold(selected, chatgpt) || strings.EqualFold(selected, codex) {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
+// An ordinary file with the same name, or another app's global alias, must
+// never receive the private pipe handles.
+func aliasTarget(path string) string {
+	h, err := syscall.CreateFile(wide(path), 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
+		nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return ""
+	}
+	defer syscall.CloseHandle(h)
+	// IO_REPARSE_TAG_APPEXECLINK: header, version, then UTF-16 strings.
+	var buf struct {
+		tag            uint32
+		size, reserved uint16
+		version        uint32
+		data           [(syscall.MAXIMUM_REPARSE_DATA_BUFFER_SIZE - 12) / 2]uint16
+	}
+	var n uint32
+	err = syscall.DeviceIoControl(h, syscall.FSCTL_GET_REPARSE_POINT, nil, 0, (*byte)(unsafe.Pointer(&buf)),
+		uint32(unsafe.Sizeof(buf)), &n, nil)
+	if err != nil || buf.tag != 0x8000001b || n < 12 || n > uint32(unsafe.Sizeof(buf)) || n%2 != 0 || n != uint32(buf.size)+8 {
+		return ""
+	}
+	fields := strings.SplitN(string(utf16.Decode(buf.data[:(n-12)/2])), "\x00", 4)
+	if len(fields) != 4 || !strings.EqualFold(fields[0], codexFamily) {
+		return ""
+	}
+	family, id, _ := strings.Cut(fields[1], "!")
+	if !strings.EqualFold(family, codexFamily) || id == "" {
+		return ""
+	}
+	return sessionPath(fields[2])
 }

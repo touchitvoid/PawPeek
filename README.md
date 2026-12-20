@@ -17,7 +17,7 @@ PawPeek 在 Codex 桌面客户端的输入框上方显示本地会话用量。�
 先安装支持本地会话的 Codex 桌面客户端。打开 PawPeek，核对检测到的客户端，点击 **安装到 Codex**。安装不会关闭正在运行的客户端。若在使用旧版启动器，请先关闭旧版的自动接入，等任务结束后再切换。
 
 - **macOS** 会添加 PawPeek 登录项。若系统提示需要授权，点击「打开登录项设置」允许 PawPeek。以后从 Dock 启动 Codex 时，客户端会自动重开一次。也可以直接在窗口里点击「打开 Codex」。已有任务时请等任务结束再选「重启并接入 Codex」。
-- **Windows** 会为当前用户创建开始菜单快捷方式「Codex (PawPeek)」。请先退出原客户端，再用这个快捷方式或窗口里的「打开 Codex」启动。原来的 Codex 快捷方式保持不变。移动 EXE 前请先卸载接入。
+- **Windows** 会为当前用户创建开始菜单快捷方式「Codex (PawPeek)」。请先退出原客户端，再用这个快捷方式或窗口里的「打开 Codex」启动。对 Microsoft Store 版 Codex，PawPeek 会优先使用经核验的 `chatgpt-desktop.exe` 应用执行别名。原来的 Codex 快捷方式保持不变。移动 EXE 前请先卸载接入。
 
 关闭管理窗口后，用量栏继续运行。重新打开 PawPeek 可以隐藏、显示用量栏或卸载。**卸载**会移除用量栏和 PawPeek 的登录项或快捷方式，保留 Codex 及会话数据。为避免打断对话，已有连接会保留到客户端退出。要删除 PawPeek 本身，请在卸载接入并退出客户端后删除应用或 EXE。
 
@@ -46,7 +46,7 @@ PawPeek 启动时和运行期间每隔 24 小时检查 GitHub 正式版。当检
 
 在 macOS 上安装 Xcode 命令行工具，运行 `./scripts/package-macos.sh`。Windows 版使用 Go 1.22 或更新版本和 Bash，在项目根目录运行 `bash scripts/package-windows.sh`，可在 macOS 上交叉编译。首次构建需联网取得固定版本的图标打包工具。产物位于 `dist/`。
 
-`VERSION` 保存三段数字版本号。手动运行 GitHub Actions 的 **Build PawPeek** 可构建并检查产物。推送与 VERSION 一致的版本标签（如 `v0.0.2`）会在检查通过后生成发布草稿，核对安装包、校验值与发布说明后再发布正式版。自动构建使用当前 GitHub 仓库作为更新源。本地构建读取 `UPDATE_REPOSITORY`，设置同名环境变量可覆盖，设为空可禁用更新。
+`VERSION` 保存三段数字版本号。手动运行 GitHub Actions 的 **Build PawPeek** 可构建并检查产物。推送与 VERSION 一致的版本标签（如 `v0.0.3`）会在检查通过后生成发布草稿，核对安装包、校验值与发布说明后再发布正式版。自动构建使用当前 GitHub 仓库作为更新源。本地构建读取 `UPDATE_REPOSITORY`，设置同名环境变量可覆盖，设为空可禁用更新。
 
 ## 形象来源
 
