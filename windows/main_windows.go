@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	bundle "pawpeek"
 )
 
 const (
@@ -26,7 +29,10 @@ var (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--self-check" {
 		_, iconErr := companionIcon(28)
-		if iconErr != nil || appName == "" || !stableVersion.MatchString(version) ||
+		size := image.Pt(288, 46)
+		_, artErr := companionPreviews(size, bundle.CompanionArt)
+		_, droolErr := companionPreviews(size, bundle.DroolArt)
+		if iconErr != nil || artErr != nil || droolErr != nil || appName == "" || !stableVersion.MatchString(version) ||
 			!strings.Contains(pulseScript, "function installPulse(") ||
 			!strings.Contains(pulseScript, "class PulseHistory") ||
 			!strings.Contains(pulseScript, "function renderPulse(") ||

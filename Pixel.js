@@ -49,6 +49,41 @@ function contextRing(svg, fraction) {
   svg.lastElementChild.setAttribute('stroke-dasharray', fraction + ' 1');
 }
 
+// The same character can occupy different slots in the classic and regional strips.
+function companionStrip(doc, group, mask) {
+  const image = doc.createElement('img');
+  image.alt = '';
+  image.draggable = false;
+  image.onerror = () => { image.hidden = true; };
+  image.src = companionArt[group];
+  if (!mask) return image;
+
+  const [members, edges] = group === 'classic' ? [[0, 5, 1, 2, 3], [0, 270, 466, 637, 827, 1086]] :
+    group === 'global' ? [[0, 1, 2, 3], [0, 255, 415, 597, 828]] :
+    [[4, 5, 6, 7, 8, 9, 10], [0, 245, 400, 529, 669, 811, 960, 1164]];
+  if (!members.some(bit => mask & (1 << bit))) return image;
+
+  const layer = doc.createElement('img');
+  layer.src = companionArt[group + 'Drool'];
+  Promise.all([image.decode(), layer.decode()]).then(() => {
+    if (!image.parentNode) return; // A newer selection has already replaced this strip.
+    const canvas = doc.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.setAttribute('aria-hidden', 'true');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(image, 0, 0);
+    members.forEach((bit, i) => {
+      if (mask & (1 << bit)) ctx.rect(edges[i], 0, edges[i + 1] - edges[i], canvas.height);
+    });
+    ctx.clip();
+    ctx.drawImage(layer, 0, 0);
+    image.replaceWith(canvas);
+  }, () => {}); // Keep the original if the overlay can't be decoded.
+  return image;
+}
+
 function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}) {
   const doc = shadowRoot.ownerDocument;
   const valid = n => Number.isFinite(n) && n >= 0;
@@ -92,12 +127,12 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       .meter { container-type:inline-size; min-width:0; }
       .companions { display:flex; align-items:flex-end; position:relative; z-index:1; pointer-events:none; user-select:none;
         width:max-content; max-width:58cqi; margin:0 auto clamp(-4px, -.75cqi, -2px); }
-      .companions img { min-width:0; max-height:58px; }
+      .companions > * { min-width:0; max-height:58px; }
       /* Only the original artwork has transparent padding above and below the faces. */
       .companions[data-variant="classic"] { width:clamp(184px, 46cqi, 252px); max-width:calc(100% - 68px); aspect-ratio:4.5; }
-      .companions[data-variant="classic"] img { width:100%; height:100%; object-fit:cover; object-position:50% 48%; }
+      .companions[data-variant="classic"] > * { width:100%; height:100%; object-fit:cover; object-position:50% 48%; }
       @media (max-height:600px) {
-        .companions img { max-height:40px; }
+        .companions > * { max-height:40px; }
         .companions[data-variant="classic"] { width:180px; }
       }
       @container (max-width:275px) { .companions[data-variant="classic"] { width:120px; } }
@@ -277,18 +312,13 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
 
   bar.parentElement.hidden = false;
   const companions = bar.previousElementSibling;
-  if (companions.dataset.variant !== variant) {
-    const groups = variant === 'all' ? ['global', 'china'] :
-      variant === 'allSeed' ? ['global', 'chinaSeed'] : [variant];
-    companions.dataset.variant = variant;
-    companions.replaceChildren(...groups.map(group => {
-      const image = doc.createElement('img');
-      image.alt = '';
-      image.draggable = false;
-      image.onerror = () => { image.hidden = true; };
-      image.src = companionArt[group];
-      return image;
-    }));
+  if (companions.dataset.selection !== variant) {
+    const [key, mask] = variant.split(':');
+    const groups = key === 'all' ? ['global', 'china'] :
+      key === 'allSeed' ? ['global', 'chinaSeed'] : [key];
+    companions.dataset.selection = variant;
+    companions.dataset.variant = key;
+    companions.replaceChildren(...groups.map(group => companionStrip(doc, group, Number(mask))));
   }
   const order = fields.join(' ');
   if (bar.dataset.fields !== order) {

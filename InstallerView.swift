@@ -54,7 +54,8 @@ struct InstallerView: View {
             }
 
             VStack(spacing: -2) {
-                CompanionPreview(group: controller.companionGroup, style: controller.doubaoStyle, companions: companions, maxWidth: 412)
+                CompanionPreview(group: controller.companionGroup, style: controller.doubaoStyle,
+                                 droolMask: controller.droolMask, companions: companions, maxWidth: 412)
                     .frame(height: 58, alignment: .bottom).zIndex(1)
                 preview
                     .frame(maxWidth: .infinity).padding(.horizontal, 10).frame(height: 36)
@@ -557,28 +558,62 @@ private struct CompanionIcon: View {
     }
 }
 
+private struct DroolRegions: Shape {
+    let group: CompanionGroup
+    let mask: Int
+
+    func path(in rect: CGRect) -> Path {
+        let members: [Int], edges: [CGFloat]
+        switch group {
+        case .classic:
+            members = [0, 5, 1, 2, 3]
+            edges = [0, 270, 466, 637, 827, 1086]
+        case .global:
+            members = [0, 1, 2, 3]
+            edges = [0, 255, 415, 597, 828]
+        case .china:
+            members = Array(4...10)
+            edges = [0, 245, 400, 529, 669, 811, 960, 1164]
+        case .all:
+            return Path() // Rendered as separate global and china strips.
+        }
+        let scale = rect.width / edges[members.count]
+        var path = Path()
+        for (index, bit) in members.enumerated() where mask & (1 << bit) != 0 {
+            path.addRect(CGRect(x: rect.minX + edges[index] * scale, y: rect.minY,
+                                width: (edges[index + 1] - edges[index]) * scale, height: rect.height))
+        }
+        return path
+    }
+}
+
 private struct CompanionPreview: View {
     let group: CompanionGroup
     let style: DoubaoStyle
+    let droolMask: Int
     let companions: [String: NSImage]
     let maxWidth: CGFloat
 
     var body: some View {
-        if group == .classic, let art = companions["classic"] {
-            Image(nsImage: art)
-                .resizable().frame(width: 258, height: 86).frame(height: 58).clipped()
-        } else {
-            let groups: [CompanionGroup] = group == .all ? [.global, .china] : [group]
-            let images = groups.compactMap { companions[$0.variant(style)] }
-            let ratio = images.reduce(CGFloat.zero) { $0 + $1.size.width / $1.size.height }
-            let height = min(58, maxWidth / ratio)
-            HStack(alignment: .bottom, spacing: 0) {
-                ForEach(images, id: \.self) { image in
-                    Image(nsImage: image).resizable()
-                        .frame(width: height * image.size.width / image.size.height, height: height)
-                }
+        let groups: [CompanionGroup] = group == .all ? [.global, .china] : [group]
+        let images = groups.compactMap { strip in
+            companions[strip.variant(style)].map { (group: strip, image: $0) }
+        }
+        let ratio = images.reduce(CGFloat.zero) { $0 + $1.image.size.width / $1.image.size.height }
+        let height = group == .classic ? 86 : min(58, maxWidth / ratio)
+        HStack(alignment: .bottom, spacing: 0) {
+            ForEach(images, id: \.group) { strip, image in
+                Image(nsImage: image).resizable()
+                    .frame(width: height * image.size.width / image.size.height, height: height)
+                    .overlay {
+                        if droolMask != 0, let drool = companions[strip.variant(style) + "Drool"] {
+                            Image(nsImage: drool).resizable()
+                                .mask(DroolRegions(group: strip, mask: droolMask))
+                        }
+                    }
             }
         }
+        .frame(height: min(58, height)).clipped()
     }
 }
 
@@ -599,28 +634,10 @@ private struct CompanionChooser: View {
             }
             .padding(.bottom, 5)
 
-            ForEach(CompanionGroup.allCases, id: \.self) { group in
-                let selected = group == controller.companionGroup
-                Button { controller.companionGroup = group } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 16)).foregroundStyle(selected ? accent : Color.secondary.opacity(0.5))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(group.label.title).font(.system(size: 14, weight: .semibold))
-                            Text("\(group.label.count) 人").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .frame(width: 44, alignment: .leading)
-                        CompanionPreview(group: group, style: controller.doubaoStyle, companions: companions, maxWidth: 306)
-                            .frame(maxWidth: .infinity).accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 14).frame(height: 76)
-                    .background(selected ? accent.opacity(0.1) : Color(nsColor: .controlBackgroundColor), in: InstallerFocus.shape)
-                    .overlay(InstallerFocus.shape.stroke(selected ? accent : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 1))
-                }
-                .buttonStyle(.plain)
-                .modifier(InstallerFocus(color: accent))
-                .accessibilityAddTraits(selected ? .isSelected : [])
+            ScrollView {
+                groupButtons.padding(2)
             }
+            .frame(height: min(338, max(150, (NSScreen.main?.visibleFrame.height ?? 720) - 300)))
 
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
@@ -635,10 +652,58 @@ private struct CompanionChooser: View {
                 .labelsHidden().pickerStyle(.segmented)
             }
             .padding(.top, 5)
+
+            Divider()
+            HStack {
+                Text("流口水（可多选）").font(.system(size: 13, weight: .medium))
+                Spacer()
+                Button("恢复原画") { controller.droolMask = 0 }
+                    .disabled(controller.droolMask == 0)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), spacing: 8) {
+                ForEach(companionNames.indices, id: \.self) { index in
+                    let bit = 1 << index
+                    Toggle(companionNames[index], isOn: Binding(
+                        get: { controller.droolMask & bit != 0 },
+                        set: { selected in
+                            if selected { controller.droolMask |= bit }
+                            else { controller.droolMask &= ~bit }
+                        }
+                    )).toggleStyle(.checkbox)
+                }
+            }
         }
         .padding(20).frame(width: 460)
         .background(.background)
         .onExitCommand { dismiss() }
+    }
+
+    private var groupButtons: some View {
+        VStack(spacing: 10) {
+            ForEach(CompanionGroup.allCases, id: \.self) { group in
+                let selected = group == controller.companionGroup
+                Button { controller.companionGroup = group } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 16)).foregroundStyle(selected ? accent : Color.secondary.opacity(0.5))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.label.title).font(.system(size: 14, weight: .semibold))
+                            Text("\(group.label.count) 人").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(width: 44, alignment: .leading)
+                        CompanionPreview(group: group, style: controller.doubaoStyle,
+                                         droolMask: controller.droolMask, companions: companions, maxWidth: 288)
+                            .frame(maxWidth: .infinity).accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 14).frame(height: 76)
+                    .background(selected ? accent.opacity(0.1) : Color(nsColor: .controlBackgroundColor), in: InstallerFocus.shape)
+                    .overlay(InstallerFocus.shape.stroke(selected ? accent : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 1))
+                }
+                .buttonStyle(.plain)
+                .modifier(InstallerFocus(color: accent))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
     }
 }
 

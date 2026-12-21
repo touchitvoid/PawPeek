@@ -142,11 +142,18 @@ enum CompanionGroup: String, CaseIterable {
     }
 }
 
+// The bit order is shared with the inline preview and Windows settings.
+let companionNames = ["Gemini", "GPT", "Claude", "Grok", "GLM", "DeepSeek", "Kimi", "Qwen", "豆包", "MiniMax", "MiMo"]
+
 let companionFiles = [
     "classic": "Companions.webp",
     "global": "CompanionsGlobal.webp",
     "china": "CompanionsChina.webp",
-    "chinaSeed": "CompanionsChinaSeed.webp"
+    "chinaSeed": "CompanionsChinaSeed.webp",
+    "classicDrool": "CompanionsDrool.webp",
+    "globalDrool": "CompanionsGlobalDrool.webp",
+    "chinaDrool": "CompanionsChinaDrool.webp",
+    "chinaSeedDrool": "CompanionsChinaSeedDrool.webp"
 ]
 
 private func updateLoginItem(_ enabled: Bool) throws {
@@ -174,6 +181,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             UserDefaults.standard.set(doubaoStyle.rawValue, forKey: "doubaoStyle")
             refresh()
         }
+    }
+    @Published var droolMask = UserDefaults.standard.integer(forKey: "droolMask") & ((1 << companionNames.count) - 1) {
+        didSet {
+            UserDefaults.standard.set(droolMask, forKey: "droolMask")
+            refresh()
+        }
+    }
+    private var companionSelection: String {
+        let variant = companionGroup.variant(doubaoStyle)
+        return droolMask == 0 ? variant : "\(variant):\(droolMask)"
     }
     @Published var popupTrigger = PopupTrigger(rawValue: UserDefaults.standard.string(forKey: "popupTrigger") ?? "") ?? .hover {
         didSet {
@@ -602,7 +619,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
         let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
         let trigger = popupTrigger
-        let companions = companionGroup.variant(doubaoStyle)
+        let companions = companionSelection
         let fields = meter.visible
         let styles = meter.visibleStyles
         worker.async {
@@ -623,7 +640,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 self.retryDelay = result == nil ? min(8, max(1, self.retryDelay * 2)) : 0
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
                 let interval = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
-                let current = trigger == self.popupTrigger && companions == self.companionGroup.variant(self.doubaoStyle)
+                let current = trigger == self.popupTrigger && companions == self.companionSelection
                     && fields == self.meter.visible && styles == self.meter.visibleStyles
                 let delay = current ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in

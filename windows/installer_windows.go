@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -110,6 +111,8 @@ const (
 	fieldsID       = 118
 	resetID        = 119
 	fieldID        = 120 // consecutive IDs in display order
+	restoreArtID   = 160
+	droolID        = 161 // consecutive IDs in companionNames order
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
@@ -121,10 +124,22 @@ var companionGroups = [...]struct{ key, title string }{
 	{"china", "国模组 · 7 人"}, {"all", "全员 · 11 人"},
 }
 
+// Bit positions are shared across groups and both Doubao styles.
+var companionNames = [...]string{
+	"Gemini", "GPT", "Claude", "Grok", "GLM", "DeepSeek", "Kimi", "Qwen", "豆包", "MiniMax", "MiMo",
+}
+
+var companionOrder = map[string][]int{
+	"classic": {0, 5, 1, 2, 3},
+	"global":  {0, 1, 2, 3},
+	"china":   {4, 5, 6, 7, 8, 9, 10},
+}
+
 type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
 	picker, barToggle, fieldsButton, fieldSummary              uintptr
 	groupButtons                                               [len(companionGroups)]uintptr
+	droolButtons                                               [len(companionNames)]uintptr
 	mainControls, pickerControls, fieldControls                []uintptr
 	picking                                                    uintptr
 	bar                                                        dataBar
@@ -135,12 +150,12 @@ type installer struct {
 	drag                                                       *fieldDrag
 	pickerIcon                                                 *image.RGBA
 	previewSize                                                image.Point
-	previews                                                   map[string]*image.RGBA
+	previews, droolPreviews                                    map[string]*image.RGBA
 	home, shortcut, client, selected, message                  string
 	installed, running                                         bool
 	enabled                                                    atomic.Bool
 	theme                                                      uint32
-	companionGroup, doubaoStyle                                uint32
+	companionGroup, doubaoStyle, droolMask                     uint32
 	darkBrush                                                  uintptr
 	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
 	companions                                                 atomic.Value // resolved artwork key for the pipe
@@ -216,6 +231,9 @@ func (t *installer) companionKey(group uint32) string {
 
 func (t *installer) applyCompanions() {
 	art := t.companionKey(t.companionGroup)
+	if t.droolMask != 0 {
+		art += ":" + strconv.FormatUint(uint64(t.droolMask), 10)
+	}
 	changed := t.companions.Load() != art
 	t.companions.Store(art)
 	title := companionGroups[t.companionGroup].title
@@ -230,6 +248,12 @@ func (t *installer) applyCompanions() {
 		}
 		setText(t.groupButtons[i], mark+group.title)
 	}
+	for i, name := range companionNames {
+		if t.droolMask&(1<<i) != 0 {
+			name = "√ " + name
+		}
+		setText(t.droolButtons[i], name)
+	}
 	t.refreshSettings(changed)
 }
 
@@ -243,9 +267,9 @@ func companionIcon(side int) (*image.RGBA, error) {
 	return icon, nil
 }
 
-func companionPreviews(size image.Point) (map[string]*image.RGBA, error) {
+func companionPreviews(size image.Point, art map[string][]byte) (map[string]*image.RGBA, error) {
 	sources := make(map[string]image.Image)
-	for name, data := range bundle.CompanionArt {
+	for name, data := range art {
 		img, err := webp.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, err
@@ -274,13 +298,63 @@ func companionPreviews(size image.Point) (map[string]*image.RGBA, error) {
 	return previews, nil
 }
 
+func (t *installer) companionPreview(group uint32) *image.RGBA {
+	key := t.companionKey(group)
+	base := t.previews[key]
+	if base == nil || t.droolMask == 0 {
+		return base
+	}
+	// The all-companions thumbnail joins both groups before scaling.
+	parts := []string{key}
+	if group == allID-classicID {
+		parts = []string{"global", t.companionKey(chinaID - classicID)}
+	}
+	width := 0
+	for _, name := range parts {
+		cuts := bundle.DroolCuts[name]
+		width += cuts[len(cuts)-1]
+	}
+	frame := image.NewRGBA(base.Bounds())
+	draw.Draw(frame, frame.Bounds(), base, image.Point{}, draw.Src)
+	offset := 0
+	for _, name := range parts {
+		cuts := bundle.DroolCuts[name]
+		if name == "chinaSeed" {
+			name = "china"
+		}
+		x := func(i int) int { return ((offset+cuts[i])*frame.Bounds().Dx() + width/2) / width }
+		for i, bit := range companionOrder[name] {
+			if t.droolMask&(1<<bit) != 0 {
+				rect := image.Rect(x(i), 0, x(i+1), frame.Bounds().Dy())
+				draw.Draw(frame, rect, t.droolPreviews[key], rect.Min, draw.Over)
+			}
+		}
+		offset += cuts[len(cuts)-1]
+	}
+	return frame
+}
+
+func (t *installer) setDroolMask(mask uint32) {
+	if mask == t.droolMask {
+		return
+	}
+	t.droolMask = mask
+	t.applyCompanions()
+	if !writeSetting("DroolMask", mask) {
+		showMessage(t.window, "无法保存流口水设置，仅本次生效。")
+	}
+}
+
 func (t *installer) showPicker(id uintptr) {
 	if t.picking == id {
 		return
 	}
 	if id == pickerID && t.previews == nil {
 		var err error
-		t.previews, err = companionPreviews(t.previewSize)
+		t.droolPreviews, err = companionPreviews(t.previewSize, bundle.DroolArt)
+		if err == nil {
+			t.previews, err = companionPreviews(t.previewSize, bundle.CompanionArt)
+		}
 		if err != nil {
 			showMessage(t.window, "无法读取 AI 娘预览图，请重新安装 PawPeek。")
 			return
@@ -359,6 +433,7 @@ func runInstaller(home string, launch bool) error {
 	if style := readSetting(settingsKey, "DoubaoStyle", 0); style <= seedID-doujieID {
 		t.doubaoStyle = style
 	}
+	t.droolMask = readSetting(settingsKey, "DroolMask", 0) & ((1 << len(companionNames)) - 1)
 	t.bar = readDataBar()
 	t.darkBrush, _, _ = gdi.NewProc("CreateSolidBrush").Call(darkBackground)
 	if t.darkBrush == 0 {
@@ -455,13 +530,18 @@ func runInstaller(home string, launch bool) error {
 	controls = &t.pickerControls
 	add("STATIC", "AI 娘选择", 0, 0, title, 24, 18, 240, 34)
 	done := add("BUTTON", "完成", button, doneID, body, 352, 20, 108, 32)
-	t.previewSize = image.Pt(int(scale(288)), int(scale(54)))
+	t.previewSize = image.Pt(int(scale(288)), int(scale(46)))
 	for i := range companionGroups {
-		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 72+84*i, 436, 68)
+		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 62+60*i, 436, 54)
 	}
-	add("STATIC", "豆包形象", 0, 0, bold, 24, 430, 80, 22)
-	add("BUTTON", "豆姐", button, doujieID, body, 120, 424, 166, 32)
-	add("BUTTON", "Seed 娘", button, seedID, body, 294, 424, 166, 32)
+	add("STATIC", "豆包形象", 0, 0, bold, 24, 310, 80, 22)
+	add("BUTTON", "豆姐", button, doujieID, body, 120, 304, 166, 32)
+	add("BUTTON", "Seed 娘", button, seedID, body, 294, 304, 166, 32)
+	add("STATIC", "流口水（可多选）", 0, 0, bold, 24, 346, 436, 22)
+	for i := range companionNames {
+		t.droolButtons[i] = add("BUTTON", "", button, droolID+uintptr(i), body, 24+111*(i%4), 374+32*(i/4), 103, 28)
+	}
+	add("BUTTON", "恢复原画", button, restoreArtID, body, 357, 438, 103, 28)
 
 	controls = &t.fieldControls
 	t.fieldControls = append(t.fieldControls, done)
@@ -753,6 +833,8 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		case resetID:
 			t.bar.Fields = defaultFields
 			t.applyDataBar(true)
+		case restoreArtID:
+			t.setDroolMask(0)
 		case classicID, globalID, chinaID, allID:
 			group := uint32(wparam&0xffff) - classicID
 			if group != t.companionGroup {
@@ -786,7 +868,9 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			}
 			user.NewProc("PostMessageW").Call(window, 0x10, 0, 0)
 		default:
-			if id >= fieldID && id < fieldID+uintptr(len(t.fieldRows)) {
+			if id >= droolID && id < droolID+uintptr(len(companionNames)) {
+				t.setDroolMask(t.droolMask ^ (1 << (id - droolID)))
+			} else if id >= fieldID && id < fieldID+uintptr(len(t.fieldRows)) {
 				field := &t.bar.Fields[id-fieldID]
 				field.Hidden = !field.Hidden
 				t.applyDataBar(true)
@@ -850,6 +934,9 @@ func (t *installer) drawButton(item uintptr) {
 	if t.drag != nil && row >= 0 && row == t.drag.to {
 		bg, fg = 0xd14f6b, 0xffffff
 	}
+	if bit := int(button.id) - droolID; bit >= 0 && bit < len(companionNames) && t.droolMask&(1<<bit) != 0 {
+		bg, fg = 0xd14f6b, 0xffffff
+	}
 	switch button.id {
 	case actionID, systemID + t.theme, hoverID + t.popupTrigger.Load(), classicID + t.companionGroup, doujieID + t.doubaoStyle:
 		bg, fg = 0xd14f6b, 0xffffff
@@ -895,7 +982,7 @@ func (t *installer) drawButton(item uintptr) {
 	align := uintptr(0x25) // DT_CENTER | DT_VCENTER | DT_SINGLELINE
 	if button.id >= classicID && button.id <= allID {
 		label.right = r.right * 122 / 436
-		if thumb := t.previews[t.companionKey(button.id-classicID)]; thumb != nil {
+		if thumb := t.companionPreview(button.id - classicID); thumb != nil {
 			drawPreview(dc, bg, thumb, int(r.right+label.right)/2, int(r.bottom)/2)
 		}
 	} else if button.id >= colorID && button.id < colorID+colorCount {

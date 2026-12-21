@@ -251,7 +251,7 @@ function installPulse() {
             const edge = pulseEdge(host);
             const surface = artOnly ? edge : bar?.top;
             const mounted = !!(art?.height && art.width && !host.closest(composerSurface) &&
-                [...companions.children].every(image => image.naturalWidth) &&
+                [...companions.children].every(image => image.tagName === "CANVAS" || image.naturalWidth) &&
                 art.bottom >= surface && art.bottom <= surface + 6 &&
                 (artOnly ? !bar?.height : bar?.height && bar.width && bar.bottom < edge) &&
                 pulseTimerBottom(host) <= art.top);
