@@ -145,6 +145,8 @@ enum CompanionGroup: String, CaseIterable {
 // The bit order is shared with the inline preview and Windows settings.
 let companionNames = ["Gemini", "GPT", "Claude", "Grok", "GLM", "DeepSeek", "Kimi", "Qwen", "豆包", "MiniMax", "MiMo"]
 
+let companionScales = 75...125
+
 let companionFiles = [
     "classic": "Companions.webp",
     "global": "CompanionsGlobal.webp",
@@ -173,6 +175,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @Published var companionGroup = CompanionGroup(rawValue: UserDefaults.standard.string(forKey: "companionGroup") ?? "") ?? .classic {
         didSet {
             UserDefaults.standard.set(companionGroup.rawValue, forKey: "companionGroup")
+            refresh()
+        }
+    }
+    @Published var companionScale: Int = {
+        let saved = UserDefaults.standard.integer(forKey: "companionScale")
+        return companionScales.contains(saved) && saved.isMultiple(of: 5) ? saved : 100
+    }() {
+        didSet {
+            guard companionScale != oldValue else { return }
+            UserDefaults.standard.set(companionScale, forKey: "companionScale")
             refresh()
         }
     }
@@ -620,11 +632,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
         let trigger = popupTrigger
         let companions = companionSelection
+        let scale = companionScale
         let fields = meter.visible
         let styles = meter.visibleStyles
         worker.async {
             let result = try? bridge.refresh(status: status, theme: theme, trigger: trigger, companions: companions,
-                                             fields: fields, styles: styles)
+                                             fields: fields, styles: styles, companionScale: scale)
             let message: String
             if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"
@@ -641,6 +654,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
                 let interval = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
                 let current = trigger == self.popupTrigger && companions == self.companionSelection
+                    && scale == self.companionScale
                     && fields == self.meter.visible && styles == self.meter.visibleStyles
                 let delay = current ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in

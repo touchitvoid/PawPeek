@@ -177,11 +177,15 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles) {
+        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100) {
             if (disposed) return;
             const hideBar = fields?.length === 0;
             if (data == null || (!current && !hideBar)) return clear();
             if (host.dataset.theme !== theme) host.dataset.theme = theme;
+            const scale = Number.isFinite(companionScale) ? Math.max(75, Math.min(125, companionScale)) : 100;
+            if (host.style.getPropertyValue("--paw-companion-scale") !== String(scale / 100)) {
+                host.style.setProperty("--paw-companion-scale", scale / 100);
+            }
             if (thread !== current || artOnly !== hideBar) {
                 details?.reset();
                 rendered = null;
@@ -235,13 +239,13 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}) {
+        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale) {
             const current = pulseThread();
             const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles);
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");

@@ -124,24 +124,28 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @media (prefers-color-scheme:dark) {
         :host(:not([data-theme="light"])) { ${dark} }
       }
-      .meter { container-type:inline-size; min-width:0; }
+      .meter { container-type:inline-size; min-width:0; --scale:var(--paw-companion-scale, 1); }
       .companions { display:flex; align-items:flex-end; position:relative; z-index:1; pointer-events:none; user-select:none;
-        width:max-content; max-width:58cqi; margin:0 auto clamp(-4px, -.75cqi, -2px); }
-      .companions > * { min-width:0; max-height:58px; }
+        width:max-content; max-width:calc(58cqi * var(--scale)); margin:0 auto clamp(-4px, -.75cqi, -2px); }
+      .companions > * { min-width:0; max-height:calc(58px * var(--scale)); }
       /* Only the original artwork has transparent padding above and below the faces. */
-      .companions[data-variant="classic"] { width:clamp(184px, 46cqi, 252px); max-width:calc(100% - 68px); aspect-ratio:4.5; }
+      .companions[data-variant="classic"] { --width:clamp(184px, 46cqi, 252px);
+        width:calc(min(var(--width), 100% - 68px) * var(--scale)); max-width:calc(100% - 24px); aspect-ratio:4.5; }
       .companions[data-variant="classic"] > * { width:100%; height:100%; object-fit:cover; object-position:50% 48%; }
       @media (max-height:600px) {
-        .companions > * { max-height:40px; }
-        .companions[data-variant="classic"] { width:180px; }
+        .companions > * { max-height:calc(40px * var(--scale)); }
+        .companions[data-variant="classic"] { --width:180px; }
       }
-      @container (max-width:275px) { .companions[data-variant="classic"] { width:120px; } }
+      @container (max-width:275px) { .companions[data-variant="classic"] { --width:120px; } }
       .companions:has(img[hidden]), .unit[hidden] { display:none; }
       .pulse:not([hidden]) { display:flex; align-items:center; position:relative;
         /* Match the native working timer's leading-5, py-1.5 and border-border/80. */
         box-sizing:border-box; height:calc(var(--spacing, 4px) * 8 + 2px);
         --limit:calc(100% - clamp(24px, 10cqi, 80px));
-        width:max-content; min-width:min(var(--preferred, 714px), var(--limit)); max-width:var(--limit);
+        /* Keep enlarged strips on the bar. The usual art allowance includes 13px on each side. */
+        --strip:min(58cqi, var(--art, 308px) - 26px);
+        width:max-content; max-width:var(--limit);
+        min-width:min(var(--limit), max(var(--strip) * var(--scale), min(var(--preferred, 714px), var(--content, 100%))));
         margin-inline:auto; padding:0 5px;
         border:1px solid color-mix(in oklab, var(--paw-border, var(--color-border, #f1f1f1)) 80%, transparent); border-radius:10px;
         color:var(--paw-label, #606772); background:var(--paw-surface, #fff); user-select:none; white-space:nowrap; direction:ltr;
@@ -237,8 +241,8 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @container (max-width:205px) { .unit { --pad:1px; font-size:11px; } .firstTime { min-width:0; } }
       @container (max-width:175px) { .pulse:not(.custom) .rate, .expanded:not(.custom) .first { display:none; } }
       /* In a custom order the leftmost fields have priority, regardless of metric. */
-      .pulse.custom { min-width:min(var(--preferred, 714px), var(--limit), max(var(--art, 308px), var(--fields-width))); }
-      .companions[data-variant^="all"] + .custom { --art:min(510px, 58cqi + 26px); }
+      .pulse.custom { --content:max(var(--art, 308px), var(--fields-width)); }
+      .companions[data-variant^="all"] + .pulse { --art:min(510px, 58cqi + 26px); }
       @container (max-width:745px) { .custom .unit:nth-child(n+8) { display:none; } }
       @container (max-width:675px) { .custom .unit:nth-child(n+7) { display:none; } }
       @container (max-width:595px) { .custom .unit:nth-child(n+6) { display:none; } }

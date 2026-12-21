@@ -113,10 +113,18 @@ const (
 	fieldID        = 120 // consecutive IDs in display order
 	restoreArtID   = 160
 	droolID        = 161 // consecutive IDs in companionNames order
+	scaleID        = 180
+	resetScaleID   = 181
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
 	exitTimer      = 2
+)
+
+const (
+	minCompanionScale  = 75
+	maxCompanionScale  = 125
+	companionScaleStep = 5
 )
 
 var companionGroups = [...]struct{ key, title string }{
@@ -138,6 +146,7 @@ var companionOrder = map[string][]int{
 type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
 	picker, barToggle, fieldsButton, fieldSummary              uintptr
+	scalePicker                                                uintptr
 	groupButtons                                               [len(companionGroups)]uintptr
 	droolButtons                                               [len(companionNames)]uintptr
 	mainControls, pickerControls, fieldControls                []uintptr
@@ -159,6 +168,7 @@ type installer struct {
 	darkBrush                                                  uintptr
 	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
 	companions                                                 atomic.Value // resolved artwork key for the pipe
+	companionScale                                             atomic.Uint32
 	visibleBar                                                 atomic.Pointer[barSnapshot]
 	popupTrigger                                               atomic.Uint32
 	settingsChanged                                            chan struct{}
@@ -434,6 +444,11 @@ func runInstaller(home string, launch bool) error {
 		t.doubaoStyle = style
 	}
 	t.droolMask = readSetting(settingsKey, "DroolMask", 0) & ((1 << len(companionNames)) - 1)
+	percent := readSetting(settingsKey, "CompanionScale", 100)
+	if percent < minCompanionScale || percent > maxCompanionScale || (percent-minCompanionScale)%companionScaleStep != 0 {
+		percent = 100
+	}
+	t.companionScale.Store(percent)
 	t.bar = readDataBar()
 	t.darkBrush, _, _ = gdi.NewProc("CreateSolidBrush").Call(darkBackground)
 	if t.darkBrush == 0 {
@@ -528,20 +543,28 @@ func runInstaller(home string, launch bool) error {
 	t.action = add("BUTTON", "", button, actionID, bold, 300, 428, 160, 38)
 
 	controls = &t.pickerControls
-	add("STATIC", "AI 娘选择", 0, 0, title, 24, 18, 240, 34)
-	done := add("BUTTON", "完成", button, doneID, body, 352, 20, 108, 32)
+	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 240, 34)
+	done := add("BUTTON", "完成", button, doneID, body, 352, 16, 108, 32)
+	add("STATIC", "AI 娘大小", 0, 0, bold, 24, 60, 90, 22)
+	t.scalePicker = add("COMBOBOX", "", 0x210003, scaleID, body, 120, 58, 224, 246)
+	send := user.NewProc("SendMessageW")
+	for value := minCompanionScale; value <= maxCompanionScale; value += companionScaleStep {
+		send.Call(t.scalePicker, 0x143, 0, uintptr(unsafe.Pointer(wide(strconv.Itoa(value)+"%")))) // CB_ADDSTRING
+	}
+	send.Call(t.scalePicker, 0x14e, uintptr((percent-minCompanionScale)/companionScaleStep), 0) // CB_SETCURSEL
+	add("BUTTON", "恢复默认", button, resetScaleID, body, 352, 54, 108, 32)
 	t.previewSize = image.Pt(int(scale(288)), int(scale(46)))
 	for i := range companionGroups {
-		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 62+60*i, 436, 54)
+		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 92+56*i, 436, 50)
 	}
-	add("STATIC", "豆包形象", 0, 0, bold, 24, 310, 80, 22)
-	add("BUTTON", "豆姐", button, doujieID, body, 120, 304, 166, 32)
-	add("BUTTON", "Seed 娘", button, seedID, body, 294, 304, 166, 32)
-	add("STATIC", "流口水（可多选）", 0, 0, bold, 24, 346, 436, 22)
+	add("STATIC", "豆包形象", 0, 0, bold, 24, 324, 80, 22)
+	add("BUTTON", "豆姐", button, doujieID, body, 120, 318, 166, 32)
+	add("BUTTON", "Seed 娘", button, seedID, body, 294, 318, 166, 32)
+	add("STATIC", "流口水（可多选）", 0, 0, bold, 24, 356, 436, 22)
 	for i := range companionNames {
-		t.droolButtons[i] = add("BUTTON", "", button, droolID+uintptr(i), body, 24+111*(i%4), 374+32*(i/4), 103, 28)
+		t.droolButtons[i] = add("BUTTON", "", button, droolID+uintptr(i), body, 24+111*(i%4), 382+32*(i/4), 103, 28)
 	}
-	add("BUTTON", "恢复原画", button, restoreArtID, body, 357, 438, 103, 28)
+	add("BUTTON", "恢复原画", button, restoreArtID, body, 357, 446, 103, 28)
 
 	controls = &t.fieldControls
 	t.fieldControls = append(t.fieldControls, done)
@@ -593,8 +616,8 @@ func runInstaller(home string, launch bool) error {
 				continue
 			}
 		}
-		styleCombo := msg.window == t.editor.icon || msg.window == t.editor.iconSize
-		if msg.message == 0x100 && styleCombo && (msg.wparam == 13 || msg.wparam == 27) {
+		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker
+		if msg.message == 0x100 && combo && (msg.wparam == 13 || msg.wparam == 27) {
 			if open, _, _ := user.NewProc("SendMessageW").Call(msg.window, 0x157, 0, 0); open != 0 { // CB_GETDROPPEDSTATE
 				user.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
 				continue
@@ -603,7 +626,7 @@ func runInstaller(home string, launch bool) error {
 		if msg.message == 0x100 && msg.wparam == 13 && (t.picking != 0 || msg.window == t.picker ||
 			msg.window == t.fieldsButton || msg.window == t.barToggle) { // Enter
 			target := msg.window
-			if target == t.editor.text || target == t.editor.low || target == t.editor.high || styleCombo {
+			if target == t.editor.text || target == t.editor.low || target == t.editor.high || combo {
 				target = done
 			}
 			user.NewProc("SendMessageW").Call(target, 0xf5, 0, 0) // BM_CLICK
@@ -835,6 +858,27 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			t.applyDataBar(true)
 		case restoreArtID:
 			t.setDroolMask(0)
+		case scaleID, resetScaleID:
+			send := user.NewProc("SendMessageW")
+			percent := uint32(100)
+			if id == resetScaleID {
+				send.Call(t.scalePicker, 0x14e, (100-minCompanionScale)/companionScaleStep, 0)
+			} else {
+				if wparam>>16 != 1 { // CBN_SELCHANGE
+					break
+				}
+				index, _, _ := send.Call(t.scalePicker, 0x147, 0, 0) // CB_GETCURSEL
+				if index > (maxCompanionScale-minCompanionScale)/companionScaleStep {
+					break
+				}
+				percent = minCompanionScale + uint32(index)*companionScaleStep
+			}
+			if t.companionScale.Swap(percent) != percent {
+				t.refreshSettings(true)
+				if !writeSetting("CompanionScale", percent) {
+					showMessage(window, "无法保存 AI 娘大小，仅本次生效。")
+				}
+			}
 		case classicID, globalID, chinaID, allID:
 			group := uint32(wparam&0xffff) - classicID
 			if group != t.companionGroup {
@@ -983,7 +1027,9 @@ func (t *installer) drawButton(item uintptr) {
 	if button.id >= classicID && button.id <= allID {
 		label.right = r.right * 122 / 436
 		if thumb := t.companionPreview(button.id - classicID); thumb != nil {
-			drawPreview(dc, bg, thumb, int(r.right+label.right)/2, int(r.bottom)/2)
+			// The cached thumbnail fills its row at the largest selectable scale.
+			size := thumb.Bounds().Size().Mul(int(t.companionScale.Load())).Div(maxCompanionScale)
+			drawPreview(dc, bg, thumb, size, int(r.right+label.right)/2, int(r.bottom)/2)
 		}
 	} else if button.id >= colorID && button.id < colorID+colorCount {
 		h := uintptr(r.bottom)
@@ -995,7 +1041,7 @@ func (t *installer) drawButton(item uintptr) {
 		gdi.NewProc("Ellipse").Call(dc, h/3+inset, h/4+inset, h/3+h/2-inset, h*3/4-inset)
 		label.left = r.bottom * 5 / 6
 	} else if button.id == pickerID && t.pickerIcon != nil {
-		drawPreview(dc, bg, t.pickerIcon, int(r.bottom), int(r.bottom)/2)
+		drawPreview(dc, bg, t.pickerIcon, t.pickerIcon.Bounds().Size(), int(r.bottom), int(r.bottom)/2)
 		label.left = r.bottom * 3 / 2
 	} else if button.id == barID {
 		h := uintptr(r.bottom)
@@ -1030,11 +1076,11 @@ func (t *installer) drawButton(item uintptr) {
 	}
 }
 
-func drawPreview(dc, bg uintptr, thumb *image.RGBA, cx, cy int) {
-	frame := image.NewRGBA(thumb.Bounds())
+func drawPreview(dc, bg uintptr, thumb *image.RGBA, size image.Point, cx, cy int) {
+	frame := image.NewRGBA(image.Rectangle{Max: size})
 	background := image.NewUniform(color.RGBA{R: byte(bg), G: byte(bg >> 8), B: byte(bg >> 16), A: 255})
 	draw.Draw(frame, frame.Bounds(), background, image.Point{}, draw.Src)
-	draw.Draw(frame, frame.Bounds(), thumb, image.Point{}, draw.Over)
+	draw.ApproxBiLinear.Scale(frame, frame.Bounds(), thumb, thumb.Bounds(), draw.Over, nil)
 	// GDI takes a top-down 32-bit BGR bitmap with a BITMAPINFOHEADER.
 	for i := 0; i < len(frame.Pix); i += 4 {
 		frame.Pix[i], frame.Pix[i+2] = frame.Pix[i+2], frame.Pix[i]

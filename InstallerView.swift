@@ -55,7 +55,8 @@ struct InstallerView: View {
 
             VStack(spacing: -2) {
                 CompanionPreview(group: controller.companionGroup, style: controller.doubaoStyle,
-                                 droolMask: controller.droolMask, companions: companions, maxWidth: 412)
+                                 droolMask: controller.droolMask, companions: companions,
+                                 scale: controller.companionScale, maxWidth: 412)
                     .frame(height: 58, alignment: .bottom).zIndex(1)
                 preview
                     .frame(maxWidth: .infinity).padding(.horizontal, 10).frame(height: 36)
@@ -592,6 +593,7 @@ private struct CompanionPreview: View {
     let style: DoubaoStyle
     let droolMask: Int
     let companions: [String: NSImage]
+    let scale: Int
     let maxWidth: CGFloat
 
     var body: some View {
@@ -600,7 +602,9 @@ private struct CompanionPreview: View {
             companions[strip.variant(style)].map { (group: strip, image: $0) }
         }
         let ratio = images.reduce(CGFloat.zero) { $0 + $1.image.size.width / $1.image.size.height }
-        let height = group == .classic ? 86 : min(58, maxWidth / ratio)
+        // Reserve room for the largest setting, even for the combined strip.
+        let factor = CGFloat(scale) / CGFloat(companionScales.upperBound)
+        let height = min(group == .classic ? 86 : 58, maxWidth / ratio) * factor
         HStack(alignment: .bottom, spacing: 0) {
             ForEach(images, id: \.group) { strip, image in
                 Image(nsImage: image).resizable()
@@ -613,7 +617,7 @@ private struct CompanionPreview: View {
                     }
             }
         }
-        .frame(height: min(58, height)).clipped()
+        .frame(height: min(58 * factor, height)).clipped()
     }
 }
 
@@ -637,7 +641,21 @@ private struct CompanionChooser: View {
             ScrollView {
                 groupButtons.padding(2)
             }
-            .frame(height: min(338, max(150, (NSScreen.main?.visibleFrame.height ?? 720) - 300)))
+            .frame(height: min(338, max(150, (NSScreen.main?.visibleFrame.height ?? 720) - 340)))
+
+            HStack {
+                Text("AI 娘大小").font(.system(size: 13, weight: .medium))
+                Slider(value: Binding(
+                    get: { Double(controller.companionScale) },
+                    set: { controller.companionScale = Int($0.rounded()) }
+                ), in: Double(companionScales.lowerBound)...Double(companionScales.upperBound), step: 5)
+                .accessibilityLabel("AI 娘大小")
+                .accessibilityValue("\(controller.companionScale)%")
+                .tint(accent)
+                Text("\(controller.companionScale)%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                Button("恢复默认") { controller.companionScale = 100 }
+                    .disabled(controller.companionScale == 100)
+            }
 
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
@@ -692,7 +710,8 @@ private struct CompanionChooser: View {
                         }
                         .frame(width: 44, alignment: .leading)
                         CompanionPreview(group: group, style: controller.doubaoStyle,
-                                         droolMask: controller.droolMask, companions: companions, maxWidth: 288)
+                                         droolMask: controller.droolMask, companions: companions,
+                                         scale: controller.companionScale, maxWidth: 288)
                             .frame(maxWidth: .infinity).accessibilityHidden(true)
                     }
                     .padding(.horizontal, 14).frame(height: 76)
