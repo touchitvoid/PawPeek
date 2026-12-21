@@ -20,6 +20,7 @@ function attachPulse(render) {
     host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;padding-bottom:calc(var(--spacing,4px) * 1.5);pointer-events:none!important";
     const shadow = host.attachShadow({ mode: "open" });
     let thread = "", pending = null, details = null, disposed = false;
+    let scheduled = null, rendered = null;
 
     function syncFocus() {
         const editor = document.activeElement;
@@ -61,7 +62,16 @@ function attachPulse(render) {
         return rows.size === 1 ? rows.values().next().value : null;
     }
 
+    function stopObserving() {
+        observer.disconnect();
+        clearTimeout(scheduled);
+        scheduled = null;
+    }
+
     function clear() {
+        if (!thread) return;
+        stopObserving();
+        rendered = null;
         thread = "";
         pending = null;
         details?.reset();
@@ -69,6 +79,8 @@ function attachPulse(render) {
     }
 
     function sync(current = pulseThread()) {
+        clearTimeout(scheduled);
+        scheduled = null;
         if (!thread || disposed) return;
         if (current !== thread) return clear();
         const row = composerRow();
@@ -94,13 +106,14 @@ function attachPulse(render) {
             render(shadow, pending.data);
             details ??= pulseDetails(shadow);
             details.update(pending.data, pending.version);
+            rendered = pending.signature;
             pending = null;
         }
     }
 
     const hasMarker = node => node.matches?.(threadMarker) || node.querySelector?.(threadMarker);
     const observer = new MutationObserver(records => {
-        if (!thread || disposed) return;
+        if (scheduled !== null) return;
         if (records.some(record => {
             const node = record.target;
             if (record.type === "attributes") {
@@ -109,27 +122,49 @@ function attachPulse(render) {
             }
             return !host.isConnected || node === host.parentElement || node.nodeName === "TITLE" ||
                 [...record.addedNodes, ...record.removedNodes].some(hasMarker);
-        })) sync();
+        })) scheduled = setTimeout(sync, 80);
     });
-    observer.observe(document.documentElement, {
-        childList: true, subtree: true,
-        attributeFilter: ["data-response-update-thread", "hidden", "inert", "aria-hidden", "class", "style"]
-    });
+
+    function observe() {
+        if (document.hidden || !thread) return;
+        observer.observe(document.documentElement, {
+            childList: true, subtree: true,
+            attributeFilter: ["data-response-update-thread", "hidden", "inert", "aria-hidden", "class", "style"]
+        });
+    }
+
+    function visibilityChanged() {
+        if (document.hidden) return stopObserving();
+        if (!thread) return;
+        observe();
+        sync();
+        syncFocus();
+    }
+    document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
         update(data, current = pulseThread(), version = null, theme = "system") {
             if (disposed) return;
             if (data == null || !current) return clear();
             if (host.dataset.theme !== theme) host.dataset.theme = theme;
-            if (thread !== current) details?.reset();
-            thread = current;
-            pending = {data, version};
+            if (thread !== current) {
+                details?.reset();
+                rendered = null;
+                thread = current;
+                observe();
+            }
+            // Swift's encoder can return identical metrics in a different key order.
+            const signature = JSON.stringify([Object.entries(data).sort(),
+                version?.current, version?.latest, version?.busy, theme]);
+            pending = signature === rendered ? null : {data, version, signature};
             sync(current);
-            return details?.takeUpgrade();
+            const upgrade = details?.takeUpgrade();
+            if (upgrade) rendered = null;
+            return upgrade;
         },
         dispose() {
             disposed = true;
-            observer.disconnect();
+            document.removeEventListener("visibilitychange", visibilityChanged);
             document.removeEventListener("focusin", syncFocus);
             document.removeEventListener("focusout", syncFocus);
             window.removeEventListener("focus", syncFocus);
@@ -164,7 +199,7 @@ function installPulse() {
         refresh(expected, data, version, theme) {
             const current = pulseThread();
             // Keep a confirmed local thread's row in place while its log is unavailable.
-            const local = document.querySelector('[data-codex-composer-root] [data-composer-body]');
+            const local = data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = current && current === expected && (data ?? (local ? {} : null));
             const upgrade = view.update(visible || null, current, version, theme);
             clearTimeout(expiry);

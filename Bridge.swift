@@ -3,6 +3,8 @@ import Foundation
 private final class Page {
     let session: String
     let context: Int
+    var lastCall: String?
+    var mounted = false
     var key = ""
     var source: Session?
     var nextLookup = Date.distantPast
@@ -19,6 +21,8 @@ final class Bridge {
     var clientPID: pid_t { client.pid }
     private let home: URL
     private let resources: URL
+    private var script: String?
+    private var retries: [String: (delay: TimeInterval, deadline: TimeInterval)] = [:]
     private var pages: [String: Page] = [:]
 
     init(client: Client, home: URL, resources: URL) {
@@ -34,12 +38,19 @@ final class Bridge {
         return (result["result"] as? Message)?["value"]
     }
 
-    private func attach(to target: String) throws -> Page {
+    private func installationScript() throws -> String {
+        if let script { return script }
         let code = try ["InlineLayout.js", "Sparkline.js", "Pixel.js"].map {
             try String(contentsOf: resources.appendingPathComponent($0), encoding: .utf8)
         }.joined(separator: "\n")
         let art = try Data(contentsOf: resources.appendingPathComponent("Companions.webp")).base64EncodedString()
         let script = "(() => {\n" + code + "\nconst companionArt = 'data:image/webp;base64,\(art)';\ninstallPulse(); return !!globalThis.pawPeek; })()"
+        self.script = script
+        return script
+    }
+
+    private func attach(to target: String) throws -> Page {
+        let script = try installationScript()
         let attach = try client.call("Target.attachToTarget", ["targetId": target, "flatten": true])
         guard let session = attach["sessionId"] as? String else { throw ClientError.rejected }
         do {
@@ -67,9 +78,11 @@ final class Bridge {
 
     func clear() {
         for id in Array(pages.keys) { detach(id) }
+        retries.removeAll()
+        script = nil
     }
 
-    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, upgrade: inout String?, retry: Bool = true) throws -> Bool {
+    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, upgrade: inout String?, changed: inout Bool, retry: Bool = true) throws -> Bool {
         let now = Date()
         if !page.key.isEmpty && now >= page.nextLookup {
             page.source = Session.find(key: page.key, home: home)
@@ -77,6 +90,7 @@ final class Bridge {
         }
         let usage = page.source.flatMap { try? page.log.read($0) }
         let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
         let key = String(decoding: try encoder.encode(page.key), as: UTF8.self)
         let data = String(decoding: try encoder.encode(usage), as: UTF8.self)
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
@@ -87,38 +101,53 @@ final class Bridge {
         if let status, !status.busy, state["upgrade"] as? String == status.latest {
             upgrade = status.latest
         }
+        let mounted = state["mounted"] as? Bool == true
+        if page.lastCall != call || page.mounted != mounted || page.key != current { changed = true }
+        page.lastCall = call
+        page.mounted = mounted
         if page.key != current {
             page.key = current
             page.source = nil
             page.nextLookup = .distantPast
             // Resolve the new thread immediately, bounded even during rapid navigation.
-            if retry && !current.isEmpty { return try update(page, status: status, theme: theme, upgrade: &upgrade, retry: false) }
+            if retry && !current.isEmpty { return try update(page, status: status, theme: theme, upgrade: &upgrade, changed: &changed, retry: false) }
             return false
         }
-        return state["mounted"] as? Bool == true
+        return mounted
     }
 
-    func refresh(status: UpdateStatus?, theme: PawPeekTheme) throws -> (count: Int, upgrade: String?) {
+    func refresh(status: UpdateStatus?, theme: PawPeekTheme) throws -> (count: Int, upgrade: String?, changed: Bool) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
         var live = Set<String>()
+        var changed = false
         var count = 0
         var upgrade: String?
         for target in targets {
             guard target["type"] as? String == "page", let url = target["url"] as? String,
                   url.hasPrefix("app://-/"), let id = target["targetId"] as? String else { continue }
             live.insert(id)
+            if let retry = retries[id], ProcessInfo.processInfo.systemUptime < retry.deadline { continue }
             do {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
-                if try update(page, status: status, theme: theme, upgrade: &upgrade) { count += 1 }
+                if try update(page, status: status, theme: theme, upgrade: &upgrade, changed: &changed) { count += 1 }
+                retries[id] = nil
             } catch {
                 // Navigations invalidate the isolated world. Rebind only the affected window.
                 detach(id)
+                // Retry a navigation on the next tick, then back off persistent failures per target.
+                let delay = retries[id].map { min(8, max(1, $0.delay * 2)) } ?? 0
+                if delay == 0 { changed = true }
+                retries[id] = (delay, ProcessInfo.processInfo.systemUptime + delay)
             }
         }
-        for id in Set(pages.keys).subtracting(live) { detach(id) }
-        return (count, upgrade)
+        for id in Set(pages.keys).subtracting(live) {
+            detach(id)
+            changed = true
+        }
+        for id in Set(retries.keys).subtracting(live) { retries[id] = nil }
+        return (count, upgrade, changed)
     }
 }

@@ -46,7 +46,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @Published private var message = ""
     private var window: NSWindow?
     @MainActor private lazy var updates = UpdateChecker(controller: self)
-    private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .userInitiated)
+    private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .utility)
     private let log = Logger(subsystem: "io.github.touchitvoid.pawpeek", category: "attachment")
     private var executable: URL? { clientBundle?.executableURL?.standardizedFileURL }
     private var clientBundle: Bundle? {
@@ -64,10 +64,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     private let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex")
     @Published private var bridge: Bridge?
     var attachedPID: pid_t? { bridge?.clientPID }
-    private var timer: Timer?
+    private var clientExit: DispatchSourceProcess?
+    private var launchCheck: Timer?
+    private var refreshTimer: Timer?
+    private var fastUntil: TimeInterval = 0
+    private var retryDelay: TimeInterval = 0
     private var refreshing = false
     @Published private var enabled = true
-    private var lastRetry = Date.distantPast
+    private var lastRetry: (time: Date, build: String?)?
     private var relaunch: (version: String, resume: Bool)?
 
     private var clients: [NSRunningApplication] {
@@ -103,6 +107,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         if login && !installed { NSApp.terminate(nil); return }
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(didLaunch(_:)), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        center.addObserver(self, selector: #selector(didActivate(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         center.addObserver(self, selector: #selector(didTerminate(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         // Sparkle relaunches the bundle without forwarding PawPeek's old updater arguments.
         let handoff = UserDefaults.standard.dictionary(forKey: "updateRelaunch")
@@ -220,6 +225,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 refresh()
             } else {
                 message = "用量栏已隐藏。关闭窗口不影响 Codex。"
+                refreshTimer?.invalidate()
                 worker.async { bridge.clear() }
             }
         } else if let client = clients.first {
@@ -246,28 +252,63 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         UserDefaults.standard.set(false, forKey: "autoAttach")
         installed = false
         enabled = false
+        launchCheck?.invalidate()
+        refreshTimer?.invalidate()
         message = "已卸载。Codex 和本地会话数据均已保留。"
         if let bridge { worker.async { bridge.clear() } }
     }
 
     @objc private func didTerminate(_ note: Notification) {
         if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.openai.codex" {
-            running = false
+            running = !clients.isEmpty
         }
     }
 
     @objc private func didLaunch(_ note: Notification) {
-        guard installed, bridge == nil, !busy, SMAppService.mainApp.status == .enabled,
-              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.bundleIdentifier == "com.openai.codex", app.executableURL?.standardizedFileURL == executable,
-              !app.isTerminated, clients.count == 1 else { return }
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.openai.codex", !app.isTerminated else { return }
         running = true
-        guard Date().timeIntervalSince(lastRetry) >= 15, isPlainNewLaunch(app.processIdentifier) else {
-            detect()
-            return
+        checkForNewClient()
+    }
+
+    @objc private func didActivate(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.openai.codex" else { return }
+        if app.processIdentifier == attachedPID {
+            refresh()
+        } else if let date = app.launchDate, (0..<5).contains(-date.timeIntervalSinceNow) {
+            checkForNewClient()
         }
-        lastRetry = Date()
-        startClient(replacing: app)
+    }
+
+    // During a client update the new launch can precede the old child's exit
+    // notification. Give Launch Services a bounded window to retire the old PID.
+    private func checkForNewClient() {
+        guard installed, bridge == nil, !busy, launchCheck?.isValid != true else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        launchCheck = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            guard let self, self.installed, self.bridge == nil, !self.busy,
+                  ProcessInfo.processInfo.systemUptime < deadline else { timer.invalidate(); return }
+            let candidates = self.clients
+            guard candidates.count == 1, let app = candidates.first,
+                  Darwin.kill(app.processIdentifier, 0) == 0 else { return }
+            timer.invalidate()
+            self.running = true
+            guard SMAppService.mainApp.status == .enabled, self.isPlainNewLaunch(app.processIdentifier) else { return }
+            // Bundle caches Info.plist across an in-place update. Only a known
+            // build change may bypass the relaunch loop guard.
+            let build = app.bundleURL.flatMap { url -> String? in
+                guard let data = try? Data(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+                      let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+                else { return nil }
+                return info["CFBundleVersion"] as? String
+            }
+            if let last = self.lastRetry, Date().timeIntervalSince(last.time) < 15 {
+                guard let build, let prior = last.build, prior != build else { return }
+            }
+            self.lastRetry = (Date(), build)
+            self.startClient(replacing: app)
+        }
     }
 
     private func isPlainNewLaunch(_ pid: pid_t) -> Bool {
@@ -276,6 +317,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
         let born = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000
+        guard (0..<5).contains(Date().timeIntervalSince1970 - born) else { return false }
         let ps = Process(), pipe = Pipe()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
         ps.arguments = ["-ww", "-p", String(pid), "-o", "command="]
@@ -299,6 +341,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             return
         }
         busy = true
+        launchCheck?.invalidate()
         if let existing {
             let pid = existing.processIdentifier
             message = "正在等待客户端正常退出"
@@ -308,7 +351,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 return
             }
             let deadline = Date().addingTimeInterval(60)
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] t in
+            Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] t in
                 guard let self else { t.invalidate(); return }
                 // AppKit's old instance can stay cached after the process has exited.
                 // Signal 0 only checks whether the original PID still exists.
@@ -339,15 +382,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             bridge = Bridge(client: client, home: home, resources: resources)
             busy = false
             enabled = true
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
-                var code: Int32 = 0
-                if waitpid(client.pid, &code, WNOHANG) == client.pid {
-                    t.invalidate()
-                    MainActor.assumeIsolated { self?.clientClosed() }
-                    return
-                }
-                self?.refresh()
+            let pid = client.pid
+            let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            exit.setEventHandler { [weak self] in
+                while waitpid(pid, nil, WNOHANG) == -1 && errno == EINTR {}
+                guard self?.attachedPID == pid else { return }
+                MainActor.assumeIsolated { self?.clientClosed() }
             }
+            clientExit = exit
+            exit.activate()
             refresh()
         } catch {
             message = "启动失败，请检查 Codex 客户端安装位置"
@@ -356,12 +399,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 
     @MainActor private func clientClosed() {
+        clientExit?.cancel()
+        clientExit = nil
+        refreshTimer?.invalidate()
+        fastUntil = 0
+        retryDelay = 0
         bridge = nil
-        timer = nil
         refreshing = false
         message = ""
         detect()
         guard !busy, !updates.installIfWaiting() else { return }
+        checkForNewClient()
         if !installed && window?.isVisible != true { NSApp.terminate(nil) }
     }
 
@@ -394,6 +442,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
 
     private func refresh() {
         guard installed, enabled, !refreshing, let bridge else { return }
+        refreshTimer?.invalidate()
         refreshing = true
         let status = MainActor.assumeIsolated { updates.status }
         // Codex can override its own appearance independently of the system.
@@ -411,6 +460,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 guard self.bridge === bridge else { return }
                 self.refreshing = false
                 guard self.installed, self.enabled else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if result?.changed == true { self.fastUntil = now + 3 }
+                self.retryDelay = result == nil ? min(8, max(1, self.retryDelay * 2)) : 0
+                let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
+                let delay = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
+                let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
+                    owner?.refresh()
+                }
+                timer.tolerance = delay * 0.1
+                self.refreshTimer = timer
                 if self.message != message {
                     self.message = message
                     self.log.notice("\(message, privacy: .public)")
