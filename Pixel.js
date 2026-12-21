@@ -29,6 +29,26 @@ function pulseIcon(parent, path) {
   return shape;
 }
 
+function contextRing(svg, fraction) {
+  if (fraction == null) {
+    svg.removeAttribute('data-progress');
+    return;
+  }
+  if (svg.dataset.progress === String(fraction)) return;
+  if (!svg.querySelector('circle')) {
+    const track = svg.ownerDocument.createElementNS(svg.namespaceURI, 'circle');
+    track.setAttribute('cx', '8');
+    track.setAttribute('cy', '8');
+    track.setAttribute('r', '6.4');
+    const arc = track.cloneNode();
+    arc.setAttribute('pathLength', '1');
+    arc.setAttribute('transform', 'rotate(-90 8 8)');
+    svg.append(track, arc);
+  }
+  svg.dataset.progress = fraction;
+  svg.lastElementChild.setAttribute('stroke-dasharray', fraction + ' 1');
+}
+
 function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}) {
   const doc = shadowRoot.ownerDocument;
   const valid = n => Number.isFinite(n) && n >= 0;
@@ -112,6 +132,12 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       .mark { display:block; flex:none; width:13px; height:13px; }
       .unit .mark { color:var(--paw-iconColor, currentColor); }
       .unit:not(.speed,.io) button:not([data-icon]) .mark, [data-icon="none"] .mark { display:none; }
+      .mark[data-progress] { width:16px; height:16px; }
+      .unit .mark[data-progress] { color:var(--paw-iconColor, var(--progress-color)); }
+      .mark[data-progress] path, .mark:not([data-progress]) circle { display:none; }
+      .mark circle { fill:none; stroke:currentColor; stroke-width:2.4; opacity:.2; }
+      .mark circle + circle { opacity:1; stroke-linecap:round; }
+      .mark[data-progress="0"] circle + circle { display:none; }
       .caption, .suffix { color:var(--paw-label, #606772); }
       .caption { min-width:0; overflow:hidden; text-overflow:ellipsis; }
       .pulse .unit button.no-label .caption, .no-label .suffix, .named .suffix, .caption:empty { display:none; }
@@ -165,6 +191,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @container (max-width:715px) { .pulse { --preferred:524px; } .pulse:not(.custom) .io { display:none; } }
       @container (max-width:585px) { .pulse { --preferred:456px; }
         .pulse:not(.custom) .count { display:none; }
+        .pulse:not(.custom) .context button:not([data-icon]) .mark[data-progress] { display:block; }
         .pulse:not(.custom) .context + .context::before { content:""; height:11px; width:1px; background:var(--paw-divider, #e3e5e9); }
         .pulse:not(.custom) .context + .context button:not(.no-label) .word { display:inline; } }
       @container (max-width:520px) { .pulse { --preferred:404px; } .speed button:not([data-icon]) .mark,.full { display:none; } .compact { display:block; }
@@ -296,7 +323,9 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       const color = style[name];
       button.style.setProperty('--paw-' + name, typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '');
     }
-    const icon = style.icon === 'none' || pulseFields.includes(style.icon) ? style.icon : '';
+    const isContext = key === 'context' || key === 'contextTokens';
+    const autoRing = key === 'contextTokens' || (key === 'context' && !fields.includes('contextTokens'));
+    const icon = style.icon === 'none' || pulseFields.includes(style.icon) ? style.icon : autoRing ? 'context' : '';
     if ((button.dataset.icon ?? '') !== icon) {
       if (icon) button.dataset.icon = icon;
       else delete button.dataset.icon;
@@ -315,7 +344,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     if (!button.parentElement.hidden && (addedIcon || (style.hideLabel !== true && (text || replaceArrow)))) expanded = true;
 
     const isCache = key === 'cache';
-    if (!isCache && key !== 'context' && key !== 'contextTokens') continue;
+    if (!isCache && !isContext) continue;
     let {low = isCache ? 50 : 70, high = 90} = style;
     if (!Number.isInteger(low) || !Number.isInteger(high) || low < 1 || low >= high || high > 99) {
       low = isCache ? 50 : 70;
@@ -329,6 +358,17 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     else if (style.fixed !== true) {
       if (isCache) tones[key] = cache < low / 100 ? 'bad' : cache < high / 100 ? 'warn' : 'good';
       else if (valid(context)) tones[key] = context > high / 100 ? 'bad' : context >= low / 100 ? 'warn' : 'good';
+    }
+    if (isContext) {
+      const mark = button.querySelector('.mark');
+      const fraction = valid(context) ? Math.min(1, context) : 0;
+      // The default narrow layout collapses the token count and keeps just the percentage.
+      const compactRing = !icon && key === 'context' && !styles?.contextTokens?.icon;
+      contextRing(mark, icon === 'context' || compactRing ? fraction : null);
+      const color = tones[key] ? 'var(--paw-' + tones[key] + ')' : 'var(--paw-value, #20252b)';
+      mark.style.setProperty('--progress-color', color);
+      const description = key === 'contextTokens' && icon === 'context' ? '上下文占用率 ' + percent(context) : null;
+      if (button.ariaDescription !== description) button.ariaDescription = description;
     }
   }
   bar.classList.toggle('expanded', expanded);
@@ -435,7 +475,9 @@ function pulseDetails(root) {
       const text = source.textContent;
       const size = text.match(/(?:ms|s|%)$/)?.[0] ?? '';
       const count = history.draw(svg, key);
-      mark.setAttribute('d', active.querySelector('.mark path').getAttribute('d'));
+      const icon = active.querySelector('.mark');
+      mark.setAttribute('d', icon.querySelector('path').getAttribute('d'));
+      contextRing(mark.parentElement, icon.dataset.progress);
       mark.parentElement.style.display = active.dataset.icon === 'none' ? 'none' : '';
       mark.parentElement.style.color = active.style.getPropertyValue('--paw-iconColor');
       title.textContent = name;

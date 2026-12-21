@@ -171,6 +171,9 @@ func (t *installer) loadStyle() {
 	send.Call(e.icon, 0x14b, 0, 0) // CB_RESETCONTENT
 	icons := []string{"自动", "不显示图标"}
 	for i, name := range [...]string{"波形", "秒表", "缓存", "叠层", "对话框", "饼图", "上箭头", "下箭头"} {
+		if contextField && defaultFields[i].Key == "context" {
+			name = "进度环"
+		}
 		icons = append(icons, name+" · "+defaultFields[i].title)
 	}
 	for _, name := range icons {

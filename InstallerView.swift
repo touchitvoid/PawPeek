@@ -216,6 +216,8 @@ struct InstallerView: View {
 }
 
 private extension MeterField {
+    var isContext: Bool { self == .context || self == .contextTokens }
+
     var symbol: String {
         switch self {
         case .tps: return "waveform.path.ecg"
@@ -231,8 +233,9 @@ private extension MeterField {
 }
 
 private extension FieldStyle {
-    func mark(for field: MeterField) -> MeterField? {
+    func mark(for field: MeterField, hidden: Set<MeterField> = []) -> MeterField? {
         if let icon { return MeterField(rawValue: icon) }
+        if field == .contextTokens || field == .context && hidden.contains(.contextTokens) { return .context }
         return field == .tps || field == .input || field == .output ? field : nil
     }
 
@@ -275,12 +278,21 @@ private struct FieldPreview: View {
 
     var body: some View {
         let style = meter.styles[field.rawValue] ?? FieldStyle()
-        let mark = style.mark(for: field)
+        let mark = style.mark(for: field, hidden: meter.hidden)
         let valueColor = style.sampleColor(for: field, in: scheme)
         let arrow = style.usesArrow(for: field)
         let label = Text(style.text ?? field.label.text).foregroundStyle(style.color(\.label, in: scheme))
         HStack(spacing: 2) {
-            if let mark {
+            if field.isContext && mark == .context {
+                let stroke = size * 0.15
+                ZStack {
+                    Circle().stroke(lineWidth: stroke).opacity(0.2)
+                    Circle().trim(from: 0, to: 0.63).stroke(style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .foregroundStyle(style.iconColor == nil ? valueColor : style.color(\.iconColor, in: scheme))
+                .padding(stroke / 2).frame(width: size, height: size).accessibilityHidden(true)
+            } else if let mark {
                 Image(systemName: mark.symbol).foregroundStyle(style.color(\.iconColor, in: scheme))
             }
             if field != .tps && !style.hideLabel && (style.text != nil || !arrow && !sharedLabel) { label }
@@ -389,10 +401,11 @@ struct FieldStyleEditor: View {
         if NSColorPanel.sharedColorPanelExists { NSColorPanel.shared.close() }
     }
 
-    private func colorControl(_ title: String, _ key: WritableKeyPath<FieldStyle, String?>) -> some View {
+    private func colorControl(_ title: String, _ key: WritableKeyPath<FieldStyle, String?>, fallback: Color? = nil) -> some View {
         HStack(spacing: 5) {
             ColorPicker(title, selection: Binding(
                 get: {
+                    if let fallback, style[keyPath: key] == nil { return fallback }
                     return style.color(key, in: scheme)
                 },
                 set: { color in
@@ -434,13 +447,18 @@ struct FieldStyleEditor: View {
                     Text("隐藏").tag("none")
                     Divider()
                     ForEach(MeterField.allCases, id: \.self) { mark in
-                        Label(mark.label.title, systemImage: mark.symbol).tag(mark.rawValue)
+                        if field.isContext && mark == .context {
+                            Label("上下文进度环", systemImage: "circle.dashed").tag(mark.rawValue)
+                        } else {
+                            Label(mark.label.title, systemImage: mark.symbol).tag(mark.rawValue)
+                        }
                     }
                 }
                 .labelsHidden().frame(width: 148)
                 Spacer()
-                let mark = style.mark(for: field)
-                colorControl("图标颜色", \.iconColor).disabled(mark == nil)
+                let mark = style.mark(for: field, hidden: controller.meter.hidden)
+                let ringColor = field.isContext && mark == .context ? style.sampleColor(for: field, in: scheme) : nil
+                colorControl("图标颜色", \.iconColor, fallback: ringColor).disabled(mark == nil)
             }
             HStack {
                 Toggle("显示标签", isOn: Binding(get: { !style.hideLabel }, set: { style.hideLabel = !$0 }))
