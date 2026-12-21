@@ -129,10 +129,10 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       .regular .value, .card.regular strong { font-weight:400; }
       .firstTime { min-width:4.5ch; text-align:center; }
       .good { color:var(--paw-good); } .warn { color:var(--paw-warn); } .bad { color:var(--paw-bad); } .empty { color:var(--paw-empty); }
-      .mark { display:block; flex:none; width:13px; height:13px; }
+      .mark { display:block; flex:none; width:var(--paw-iconSize, 13px); aspect-ratio:1; }
+      .mark[data-progress], .card .mark { width:var(--paw-iconSize, 14px); }
       .unit .mark { color:var(--paw-iconColor, currentColor); }
       .unit:not(.speed,.io) button:not([data-icon]) .mark, [data-icon="none"] .mark { display:none; }
-      .mark[data-progress] { width:16px; height:16px; }
       .unit .mark[data-progress] { color:var(--paw-iconColor, var(--progress-color)); }
       .mark[data-progress] path, .mark:not([data-progress]) circle { display:none; }
       .mark circle { fill:none; stroke:currentColor; stroke-width:2.4; opacity:.2; }
@@ -164,7 +164,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       .card { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:2px 4px;
         grid-template-rows:20px 28px 16px; }
       .card header { display:flex; align-items:center; gap:5px; font-weight:600; white-space:nowrap; }
-      .card .mark { color:var(--accent); width:14px; height:14px; }
+      .card .mark { color:var(--accent); }
       .card small { color:var(--paw-muted, #797f8c); font-size:10.5px; font-weight:400; }
       .card strong { font-size:16px; font-weight:650; }
       .card .reading { white-space:nowrap; text-align:right; color:var(--accent); overflow:hidden; text-overflow:ellipsis; }
@@ -323,6 +323,8 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       const color = style[name];
       button.style.setProperty('--paw-' + name, typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '');
     }
+    const size = style.iconSize;
+    button.style.setProperty('--paw-iconSize', Number.isInteger(size) && size >= 8 && size <= 20 ? size + 'px' : '');
     const isContext = key === 'context' || key === 'contextTokens';
     const autoRing = key === 'contextTokens' || (key === 'context' && !fields.includes('contextTokens'));
     const icon = style.icon === 'none' || pulseFields.includes(style.icon) ? style.icon : autoRing ? 'context' : '';
@@ -480,6 +482,7 @@ function pulseDetails(root) {
       contextRing(mark.parentElement, icon.dataset.progress);
       mark.parentElement.style.display = active.dataset.icon === 'none' ? 'none' : '';
       mark.parentElement.style.color = active.style.getPropertyValue('--paw-iconColor');
+      mark.parentElement.style.width = active.style.getPropertyValue('--paw-iconSize');
       title.textContent = name;
       note.textContent = scope;
       placeholder.hidden = count > 1;

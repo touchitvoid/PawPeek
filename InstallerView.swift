@@ -205,18 +205,22 @@ struct InstallerView: View {
                 if paired {
                     Text("·").foregroundStyle(.secondary).padding(.horizontal, spacing)
                 } else if previous != nil {
-                    Divider().padding(.horizontal, spacing)
+                    Divider().frame(height: 14).padding(.horizontal, spacing)
                 }
                 FieldPreview(field: field, meter: controller.meter, size: size,
                              sharedLabel: paired && previousStyle?.hideLabel != true && previousStyle?.text == nil)
             }
         }
-        .font(.system(size: size, weight: .medium)).minimumScaleFactor(0.8).frame(height: 14)
+        .font(.system(size: size, weight: .medium)).minimumScaleFactor(0.8).frame(minHeight: 14)
     }
 }
 
 private extension MeterField {
     var isContext: Bool { self == .context || self == .contextTokens }
+
+    func defaultIconSize(for mark: MeterField?) -> Int {
+        isContext && mark == .context ? 14 : 13
+    }
 
     var symbol: String {
         switch self {
@@ -279,21 +283,24 @@ private struct FieldPreview: View {
     var body: some View {
         let style = meter.styles[field.rawValue] ?? FieldStyle()
         let mark = style.mark(for: field, hidden: meter.hidden)
+        let iconSize = CGFloat(style.iconSize ?? field.defaultIconSize(for: mark)) * size / 16
         let valueColor = style.sampleColor(for: field, in: scheme)
         let arrow = style.usesArrow(for: field)
         let label = Text(style.text ?? field.label.text).foregroundStyle(style.color(\.label, in: scheme))
         HStack(spacing: 2) {
             if field.isContext && mark == .context {
-                let stroke = size * 0.15
+                let stroke = iconSize * 0.15
                 ZStack {
                     Circle().stroke(lineWidth: stroke).opacity(0.2)
                     Circle().trim(from: 0, to: 0.63).stroke(style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
                 .foregroundStyle(style.iconColor == nil ? valueColor : style.color(\.iconColor, in: scheme))
-                .padding(stroke / 2).frame(width: size, height: size).accessibilityHidden(true)
+                .padding(stroke / 2).frame(width: iconSize, height: iconSize).accessibilityHidden(true)
             } else if let mark {
-                Image(systemName: mark.symbol).foregroundStyle(style.color(\.iconColor, in: scheme))
+                Image(systemName: mark.symbol).resizable().scaledToFit()
+                    .frame(width: iconSize, height: iconSize)
+                    .foregroundStyle(style.color(\.iconColor, in: scheme))
             }
             if field != .tps && !style.hideLabel && (style.text != nil || !arrow && !sharedLabel) { label }
             Text(field.label.sample).monospacedDigit().fontWeight(style.regular ? .regular : .bold)
@@ -454,12 +461,24 @@ struct FieldStyleEditor: View {
                         }
                     }
                 }
-                .labelsHidden().frame(width: 148)
-                Spacer()
-                let mark = style.mark(for: field, hidden: controller.meter.hidden)
-                let ringColor = field.isContext && mark == .context ? style.sampleColor(for: field, in: scheme) : nil
-                colorControl("图标颜色", \.iconColor, fallback: ringColor).disabled(mark == nil)
+                .labelsHidden().frame(width: 148, alignment: .leading)
             }
+            let mark = style.mark(for: field, hidden: controller.meter.hidden)
+            HStack {
+                Text("图标大小").frame(width: 86, alignment: .leading)
+                Picker("图标大小", selection: Binding(get: { style.iconSize ?? 0 }, set: { style.iconSize = $0 == 0 ? nil : $0 })) {
+                    Text(mark == nil ? "自动" : "自动 · \(field.defaultIconSize(for: mark)) px").tag(0)
+                    Divider()
+                    ForEach(FieldStyle.iconSizes, id: \.self) { size in
+                        Text("\(size) px").tag(size)
+                    }
+                }
+                .labelsHidden().frame(width: 148, alignment: .leading)
+                Spacer()
+                let ringColor = field.isContext && mark == .context ? style.sampleColor(for: field, in: scheme) : nil
+                colorControl("图标颜色", \.iconColor, fallback: ringColor)
+            }
+            .disabled(mark == nil)
             HStack {
                 Toggle("显示标签", isOn: Binding(get: { !style.hideLabel }, set: { style.hideLabel = !$0 }))
                     .frame(width: 86, alignment: .leading)

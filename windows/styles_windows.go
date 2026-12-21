@@ -13,6 +13,7 @@ type fieldStyle struct {
 	Value     string `json:"value,omitempty"`
 	Label     string `json:"label,omitempty"`
 	IconColor string `json:"iconColor,omitempty"`
+	IconSize  int    `json:"iconSize,omitempty"`
 	Empty     string `json:"empty,omitempty"`
 	Good      string `json:"good,omitempty"`
 	Warn      string `json:"warn,omitempty"`
@@ -25,6 +26,11 @@ type fieldStyle struct {
 	Low       int    `json:"low,omitempty"`
 	High      int    `json:"high,omitempty"`
 }
+
+const (
+	minIconSize = 8
+	maxIconSize = 20
+)
 
 const (
 	valueColor = iota
@@ -77,6 +83,9 @@ func (s fieldStyle) normalized(key string) fieldStyle {
 	if s.iconIndex() == 0 {
 		s.Icon = ""
 	}
+	if s.IconSize < minIconSize || s.IconSize > maxIconSize {
+		s.IconSize = 0
+	}
 	text := []rune(strings.TrimSpace(s.Text))
 	s.Text = string(text[:min(len(text), 4)])
 	if key != "cache" && key != "context" && key != "contextTokens" {
@@ -101,6 +110,7 @@ const (
 	showLabelID
 	boldID
 	iconID
+	iconSizeID
 	rangeID
 	fixedID
 	lowID
@@ -109,13 +119,14 @@ const (
 )
 
 type styleEditor struct {
-	row                                int
-	loading                            bool
-	controls, ranges                   []uintptr
-	title, text, icon, low, high, hint uintptr
-	modes                              [2]uintptr
-	colors                             [colorCount]uintptr
-	custom                             [16]uint32
+	row                         int
+	loading                     bool
+	controls, ranges            []uintptr
+	title, text, icon, iconSize uintptr
+	low, high, hint             uintptr
+	modes                       [2]uintptr
+	colors                      [colorCount]uintptr
+	custom                      [16]uint32
 }
 
 func (e *styleEditor) addControls(add func(string, string, uintptr, uintptr, uintptr, int, int, int, int) uintptr, title, bold, body, button uintptr) {
@@ -130,7 +141,14 @@ func (e *styleEditor) addControls(add func(string, string, uintptr, uintptr, uin
 	add("BUTTON", "数值加粗", button, boldID, body, 352, 70, 108, 32)
 	add("STATIC", "最多 4 个字符，留空使用默认标签。", 0, 0, body, 120, 108, 340, 22)
 	add("STATIC", "字段图标", 0, 0, bold, 24, 146, 90, 22)
-	e.icon = add("COMBOBOX", "", 0x210003, iconID, body, 120, 144, 340, 246) // CBS_DROPDOWNLIST
+	const combo = 0x210003 // WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST
+	e.icon = add("COMBOBOX", "", combo, iconID, body, 120, 144, 188, 246)
+	add("STATIC", "大小", 0, 0, bold, 320, 146, 38, 22)
+	e.iconSize = add("COMBOBOX", "", combo, iconSizeID, body, 360, 144, 100, 246)
+	send.Call(e.iconSize, 0x143, 0, uintptr(unsafe.Pointer(wide("自动")))) // CB_ADDSTRING
+	for size := minIconSize; size <= maxIconSize; size++ {
+		send.Call(e.iconSize, 0x143, 0, uintptr(unsafe.Pointer(wide(strconv.Itoa(size)+" px"))))
+	}
 	add("STATIC", "基础颜色", 0, 0, bold, 24, 192, 90, 22)
 	for i, name := range [...]string{"标签", "图标", "空值"} {
 		e.colors[labelColor+i] = add("BUTTON", name, button, colorID+labelColor+uintptr(i), body, 120+i*116, 186, 108, 32)
@@ -180,6 +198,8 @@ func (t *installer) loadStyle() {
 		send.Call(e.icon, 0x143, 0, uintptr(unsafe.Pointer(wide(name)))) // CB_ADDSTRING
 	}
 	send.Call(e.icon, 0x14e, uintptr(s.iconIndex()), 0) // CB_SETCURSEL
+	send.Call(e.iconSize, 0x14e, uintptr(max(0, s.IconSize-minIconSize+1)), 0)
+	t.updateIconControls()
 	low, high := s.thresholds(field.Key)
 	setText(e.low, strconv.Itoa(low))
 	setText(e.high, strconv.Itoa(high))
@@ -201,6 +221,31 @@ func (t *installer) loadStyle() {
 		visibility.Call(control, show)
 	}
 	e.updateRanges(field.Key, low, high)
+}
+
+func (t *installer) updateIconControls() {
+	e := &t.editor
+	key := t.bar.Fields[e.row].Key
+	icon := t.bar.Styles[key].Icon
+	visible := icon != "none"
+	if icon == "" {
+		visible = key == "tps" || key == "input" || key == "output" || key == "contextTokens"
+		if key == "context" {
+			for _, f := range t.bar.Fields {
+				if f.Key == "contextTokens" {
+					visible = f.Hidden
+					break
+				}
+			}
+		}
+	}
+	enabled := uintptr(0)
+	if visible {
+		enabled = 1
+	}
+	enable := user.NewProc("EnableWindow")
+	enable.Call(e.iconSize, enabled)
+	enable.Call(e.colors[iconColor], enabled)
 }
 
 func (e *styleEditor) updateRanges(key string, low, high int) {
@@ -270,6 +315,18 @@ func (t *installer) changeStyle(id, notification uintptr) {
 		s.Regular = !s.Regular
 	case fixedID, rangeID:
 		s.Fixed = id == fixedID
+	case iconSizeID:
+		if notification != 1 { // CBN_SELCHANGE
+			return
+		}
+		index, _, _ := user.NewProc("SendMessageW").Call(e.iconSize, 0x147, 0, 0) // CB_GETCURSEL
+		if index > maxIconSize-minIconSize+1 {
+			return
+		}
+		s.IconSize = 0
+		if index != 0 {
+			s.IconSize = int(index) + minIconSize - 1
+		}
 	case iconID:
 		if notification != 1 { // CBN_SELCHANGE
 			return
@@ -334,7 +391,9 @@ func (t *installer) changeStyle(id, notification uintptr) {
 		}
 		t.applyDataBar(true)
 	}
-	if id == resetStyleID || id == fixedID || id == rangeID {
+	if id == iconID {
+		t.updateIconControls()
+	} else if id == resetStyleID || id == fixedID || id == rangeID {
 		t.loadStyle()
 	}
 }

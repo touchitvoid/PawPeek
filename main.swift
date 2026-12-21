@@ -48,8 +48,10 @@ enum MeterField: String, CaseIterable, Encodable {
 }
 
 struct FieldStyle: Codable, Equatable {
+    static let iconSizes = 8...20
     var value, label, iconColor, empty, good, warn, bad: String?
     var icon, text: String?
+    var iconSize: Int?
     var hideLabel = false
     var regular = false
     var fixed = false
@@ -63,6 +65,7 @@ struct FieldStyle: Codable, Equatable {
             }
         }
         if let icon, icon != "none", MeterField(rawValue: icon) == nil { self.icon = nil }
+        if let iconSize, !Self.iconSizes.contains(iconSize) { self.iconSize = nil }
         if let text {
             let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
             self.text = label.isEmpty ? nil : String(label.prefix(4))

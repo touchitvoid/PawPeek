@@ -513,7 +513,8 @@ func runInstaller(home string, launch bool) error {
 				continue
 			}
 		}
-		if msg.message == 0x100 && msg.window == t.editor.icon && (msg.wparam == 13 || msg.wparam == 27) {
+		styleCombo := msg.window == t.editor.icon || msg.window == t.editor.iconSize
+		if msg.message == 0x100 && styleCombo && (msg.wparam == 13 || msg.wparam == 27) {
 			if open, _, _ := user.NewProc("SendMessageW").Call(msg.window, 0x157, 0, 0); open != 0 { // CB_GETDROPPEDSTATE
 				user.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
 				continue
@@ -522,7 +523,7 @@ func runInstaller(home string, launch bool) error {
 		if msg.message == 0x100 && msg.wparam == 13 && (t.picking != 0 || msg.window == t.picker ||
 			msg.window == t.fieldsButton || msg.window == t.barToggle) { // Enter
 			target := msg.window
-			if target == t.editor.text || target == t.editor.low || target == t.editor.high || target == t.editor.icon {
+			if target == t.editor.text || target == t.editor.low || target == t.editor.high || styleCombo {
 				target = done
 			}
 			user.NewProc("SendMessageW").Call(target, 0xf5, 0, 0) // BM_CLICK
