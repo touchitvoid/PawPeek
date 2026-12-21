@@ -29,7 +29,7 @@ function pulseIcon(parent, path) {
   return shape;
 }
 
-function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields) {
+function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}) {
   const doc = shadowRoot.ownerDocument;
   const valid = n => Number.isFinite(n) && n >= 0;
   const percent = n => !valid(n) ? '—' : n >= .9995 && n < 1 ? '<100%' : (n * 100).toFixed(1) + '%';
@@ -98,24 +98,32 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
              radial-gradient(ellipse 21px 14px at bottom left,#000 68%,transparent 100%),
              radial-gradient(ellipse 21px 14px at bottom right,#000 68%,transparent 100%); }
       :host([data-focused]) .pulse::after { border-color:var(--paw-focus, #8266d3); opacity:1; }
-      :host([data-focused]) .speed .mark { color:var(--paw-speed, #7555c8); }
+      :host([data-focused]) .speed .mark { color:var(--paw-iconColor, var(--paw-speed, #7555c8)); }
       @media (prefers-reduced-motion:reduce) { .pulse::after { transition:none; } }
       .unit { display:flex; align-items:center; justify-content:center; flex:1 1 auto; min-width:0; height:100%; pointer-events:auto;
         gap:5px; box-sizing:border-box; position:relative; }
       .unit + .unit::before { content:""; position:absolute; left:0; height:11px; width:1px; background:var(--paw-divider, #e3e5e9); pointer-events:none; }
-      .value { font-weight:700; font-variant-numeric:tabular-nums; color:var(--paw-value, #20252b); }
+      /* Shrink captions before values. Units without a visible caption have no room to give up. */
+      .unit:has(.no-label,.caption:empty), .context:has(button:not(.no-label,.named)) + .context:not(:has(.named)) { flex-shrink:0; }
+      .value { flex:none; font-weight:700; font-variant-numeric:tabular-nums; color:var(--paw-value, #20252b); }
+      .regular .value, .card.regular strong { font-weight:400; }
       .firstTime { min-width:4.5ch; text-align:center; }
       .good { color:var(--paw-good); } .warn { color:var(--paw-warn); } .bad { color:var(--paw-bad); } .empty { color:var(--paw-empty); }
       .mark { display:block; flex:none; width:13px; height:13px; }
+      .unit .mark { color:var(--paw-iconColor, currentColor); }
+      .unit:not(.speed,.io) button:not([data-icon]) .mark, [data-icon="none"] .mark { display:none; }
+      .caption, .suffix { color:var(--paw-label, #606772); }
+      .caption { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+      .pulse .unit button.no-label .caption, .no-label .suffix, .named .suffix, .caption:empty { display:none; }
       button { font:inherit; color:inherit; border:0; padding:0; background:none; cursor:pointer; pointer-events:auto; }
       button:focus-visible { outline:2px solid var(--paw-ring, #8671d7); outline-offset:-2px; }
       [data-metric] { display:flex; align-items:center; justify-content:center; gap:inherit;
-        flex:auto; min-width:0; height:100%; padding-inline:var(--pad,8px); border:2px solid transparent;
+        flex:auto; min-width:0; height:100%; overflow:hidden; padding-inline:var(--pad,8px); border:2px solid transparent;
         border-radius:10px; background-clip:padding-box; transition:background-color 140ms ease; }
       /* A translucent highlight keeps the new surface visible during theme changes. */
       [data-metric]:hover, [data-metric][aria-expanded=true] { background-color:var(--paw-hover, rgb(135 125 195 / 10%)); }
       .context button, .io button { padding-inline:5px; gap:4px; }
-      .io + .io::before, .context + .context .word { display:none; }
+      .io + .io::before, .context:has(button:not(.no-label,.named)) + .context button:not(.named) .word { display:none; }
       .context + .context::before { content:"·"; height:auto; width:auto; transform:translateX(-50%); background:none; }
       .notify { position:absolute; z-index:2; top:-10px; right:-9px; width:22px; height:22px; border-radius:50%; }
       .notify::after { content:""; position:absolute; inset:6px; border:1px solid var(--paw-surface, white); border-radius:50%;
@@ -127,19 +135,19 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
         font:400 12px/1.3 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
         font-variant-numeric:tabular-nums; color:var(--paw-text, #30323d); direction:ltr; }
       .detail.updating { width:min(202px,100vw - 12px); padding-block:9px; }
-      .card { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 4px;
+      .card { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:2px 4px;
         grid-template-rows:20px 28px 16px; }
       .card header { display:flex; align-items:center; gap:5px; font-weight:600; white-space:nowrap; }
       .card .mark { color:var(--accent); width:14px; height:14px; }
       .card small { color:var(--paw-muted, #797f8c); font-size:10.5px; font-weight:400; }
       .card strong { font-size:16px; font-weight:650; }
-      .card .reading { white-space:nowrap; text-align:right; color:var(--accent); }
+      .card .reading { white-space:nowrap; text-align:right; color:var(--accent); overflow:hidden; text-overflow:ellipsis; }
       .reading small { margin-left:3px; }
       .card .plot, .card .placeholder { grid-area:2/1/3/-1; }
       .card .plot { width:100%; height:28px; color:var(--accent); }
       .card .placeholder { justify-self:center; }
       .card .scope { grid-column:1/-1; }
-      .updating .card { grid-template-rows:auto auto; }
+      .updating .card { grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto auto; }
       .updating header { white-space:normal; overflow-wrap:anywhere; }
       .updating .scope { grid-column:1; }
       .updating .upgrade { grid-area:1/2/3/3; }
@@ -158,14 +166,14 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @container (max-width:585px) { .pulse { --preferred:456px; }
         .pulse:not(.custom) .count { display:none; }
         .pulse:not(.custom) .context + .context::before { content:""; height:11px; width:1px; background:var(--paw-divider, #e3e5e9); }
-        .pulse:not(.custom) .context .word { display:inline; } }
-      @container (max-width:520px) { .pulse { --preferred:404px; } .speed .mark,.full { display:none; } .compact { display:block; }
+        .pulse:not(.custom) .context + .context button:not(.no-label) .word { display:inline; } }
+      @container (max-width:520px) { .pulse { --preferred:404px; } .speed button:not([data-icon]) .mark,.full { display:none; } .compact { display:block; }
         .unit { --pad:3px; gap:3px; } }
       @container (max-width:470px) { .pulse { --preferred:316px; } .pulse:not(.custom) .context { display:none; } }
       @container (max-width:370px) { .pulse { --preferred:232px; } .pulse:not(.custom) .session { display:none; } }
       @container (max-width:275px) { .pulse { --preferred:160px; } .pulse:not(.custom) .cache { display:none; } }
       @container (max-width:205px) { .unit { --pad:1px; font-size:11px; } .firstTime { min-width:0; } }
-      @container (max-width:175px) { .pulse:not(.custom) .rate { display:none; } }
+      @container (max-width:175px) { .pulse:not(.custom) .rate, .expanded:not(.custom) .first { display:none; } }
       /* In a custom order the leftmost fields have priority, regardless of metric. */
       .pulse.custom { min-width:min(var(--preferred, 714px), var(--limit), max(var(--art, 308px), var(--fields-width))); }
       .companions[data-variant^="all"] + .custom { --art:min(510px, 58cqi + 26px); }
@@ -178,6 +186,8 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @container (max-width:385px) { .custom .unit:nth-child(n+4) { display:none; } }
       @container (max-width:295px) { .custom .unit:nth-child(n+3) { display:none; } }
       @container (max-width:205px) { .custom .unit:nth-child(n+2) { display:none; } }
+      @container (max-width:920px) { .expanded .unit button { padding-inline:3px; gap:3px; } .expanded .suffix { display:none; } }
+      @container (max-width:765px) { .expanded .unit button { font-size:11px; padding-inline:2px; } }
     `;
     const box = doc.createElement('div');
     box.className = 'meter';
@@ -198,42 +208,43 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       button.type = 'button';
       button.dataset.metric = key;
       button.setAttribute('aria-expanded', 'false');
+      pulseIcon(button, pulseMetrics[key][3]);
       group.append(button);
       bar.append(group);
       return button;
     }
-    function label(parent, text, cls = '') {
+    function label(parent, text, cls = 'caption') {
       const span = doc.createElement('span');
       span.className = cls;
       span.textContent = text;
+      if (span.classList.contains('caption')) span.dataset.original = text;
       parent.append(span);
     }
     const speed = unit('speed', '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。', 'tps');
-    pulseIcon(speed, pulseMetrics.tps[3]);
     label(speed, '', 'value tps');
-    label(speed, 'TPS', 'rate');
+    label(speed, 'TPS', 'caption rate');
     const first = unit('first', '', 'firstReplyMs');
     label(first, '首字');
     label(first, '', 'value firstTime');
     const cache = unit('cache', '最近一次请求的缓存命中率', 'cache');
-    label(cache, '缓存', 'word');
+    label(cache, '缓存');
     label(cache, '', 'value hit');
     const total = unit('session', '当前会话累计输入与输出，含缓存', 'sessionTokens');
-    label(total, '已用', 'word');
+    label(total, '已用');
     label(total, '', 'value full');
     label(total, '', 'value compact');
     label(total, 'tokens', 'suffix');
     const count = unit('context count', '', 'contextTokens');
-    label(count, '上下文', 'word');
+    label(count, '上下文', 'caption word');
     label(count, '', 'value contextCount');
     const ratio = unit('context', '', 'context');
-    label(ratio, '上下文', 'word');
+    label(ratio, '上下文', 'caption word');
     label(ratio, '', 'value occupied');
     const incoming = unit('io', '最近输入', 'input');
     const outgoing = unit('io', '本轮输出', 'output');
-    pulseIcon(incoming, pulseMetrics.input[3]);
+    label(incoming, '');
     label(incoming, '', 'value input');
-    pulseIcon(outgoing, pulseMetrics.output[3]);
+    label(outgoing, '');
     label(outgoing, '', 'value output');
   }
 
@@ -258,7 +269,12 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     const units = new Map([...bar.querySelectorAll('[data-metric]')].map(button => [button.dataset.metric, button.parentElement]));
     const selected = fields.map(key => units.get(key)).filter(Boolean);
     for (const group of units.values()) group.hidden = !selected.includes(group);
-    bar.prepend(...selected);
+    // Moving focused buttons through a fragment fires blur and closes their popover.
+    if (bar.moveBefore) {
+      for (const group of selected.reverse()) bar.moveBefore(group, bar.firstChild);
+    } else {
+      bar.prepend(...selected);
+    }
     bar.classList.toggle('custom', order !== pulseFields.join(' '));
     bar.style.setProperty('--fields-width', selected.length * 90 + 'px');
     bar.hidden = !selected.length;
@@ -271,12 +287,51 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
   if (firstGroup.ariaDescription !== firstHint) firstGroup.ariaDescription = firstHint;
   const remaining = data.window > 0 && valid(contextTokens) ? Math.max(0, data.window - contextTokens) : null;
   const hint = remaining == null ? '上下文已用量与占用率' : '上下文剩余约 ' + remaining.toLocaleString('en-US') + ' tokens';
-  const title = hint + '，剩余 10% 到 30% 为黄，低于 10% 为红';
-  for (const group of bar.querySelectorAll('.context')) {
-    if (group.ariaDescription !== title) group.ariaDescription = title;
+  const tones = {};
+  let expanded = false;
+  for (const button of bar.querySelectorAll('[data-metric]')) {
+    const key = button.dataset.metric;
+    const style = styles?.[key] ?? {};
+    for (const name of ['value', 'label', 'iconColor', 'empty', 'good', 'warn', 'bad']) {
+      const color = style[name];
+      button.style.setProperty('--paw-' + name, typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '');
+    }
+    const icon = style.icon === 'none' || pulseFields.includes(style.icon) ? style.icon : '';
+    if ((button.dataset.icon ?? '') !== icon) {
+      if (icon) button.dataset.icon = icon;
+      else delete button.dataset.icon;
+      button.querySelector('.mark path').setAttribute('d', (pulseMetrics[icon] || pulseMetrics[key])[3]);
+    }
+    const caption = button.querySelector('.caption');
+    const text = typeof style.text === 'string' ? [...style.text.trim()].slice(0, 4).join('') : '';
+    const io = key === 'input' || key === 'output';
+    const replaceArrow = io && icon && icon !== key;
+    const label = text || (replaceArrow ? (key === 'input' ? '输入' : '输出') : caption.dataset.original);
+    if (caption.textContent !== label) caption.textContent = label;
+    button.classList.toggle('named', !!text);
+    button.classList.toggle('no-label', style.hideLabel === true);
+    button.classList.toggle('regular', style.regular === true);
+    const addedIcon = icon && icon !== 'none' && !io;
+    if (!button.parentElement.hidden && (addedIcon || (style.hideLabel !== true && (text || replaceArrow)))) expanded = true;
+
+    const isCache = key === 'cache';
+    if (!isCache && key !== 'context' && key !== 'contextTokens') continue;
+    let {low = isCache ? 50 : 70, high = 90} = style;
+    if (!Number.isInteger(low) || !Number.isInteger(high) || low < 1 || low >= high || high > 99) {
+      low = isCache ? 50 : 70;
+      high = 90;
+    }
+    if (!isCache) {
+      const title = style.fixed === true ? hint : hint + '，占用率达到 ' + low + '% 时预警，超过 ' + high + '% 时告警';
+      if (button.parentElement.ariaDescription !== title) button.parentElement.ariaDescription = title;
+    }
+    if (!valid(data[key])) tones[key] = 'empty';
+    else if (style.fixed !== true) {
+      if (isCache) tones[key] = cache < low / 100 ? 'bad' : cache < high / 100 ? 'warn' : 'good';
+      else if (valid(context)) tones[key] = context > high / 100 ? 'bad' : context >= low / 100 ? 'warn' : 'good';
+    }
   }
-  const cacheTone = !valid(cache) ? 'empty' : cache < .5 ? 'bad' : cache < .9 ? 'warn' : 'good';
-  const ctxTone = !valid(context) ? 'empty' : context > .9 ? 'bad' : context >= .7 ? 'warn' : 'good';
+  bar.classList.toggle('expanded', expanded);
   function update(key, text, tone = '') {
     const node = bar.querySelector('.' + key);
     const cls = 'value ' + key + (tone ? ' ' + tone : '');
@@ -291,11 +346,11 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
   }
   update('tps', valid(tps) ? tps.toFixed(1) : '—', valid(tps) ? '' : 'empty');
   update('firstTime', latency(firstReplyMs), valid(firstReplyMs) ? '' : 'empty');
-  update('hit', percent(cache), cacheTone);
+  update('hit', percent(cache), tones.cache);
   update('full', tokens(sessionTokens, true), valid(sessionTokens) ? '' : 'empty');
   update('compact', tokens(sessionTokens), valid(sessionTokens) ? '' : 'empty');
-  update('contextCount', tokens(contextTokens), ctxTone);
-  update('occupied', percent(context), ctxTone);
+  update('contextCount', tokens(contextTokens), tones.contextTokens);
+  update('occupied', percent(context), tones.context);
   update('input', tokens(input), valid(input) ? '' : 'empty');
   update('output', tokens(output), valid(output) ? '' : 'empty');
 }
@@ -366,6 +421,8 @@ function pulseDetails(root) {
     const update = active === dot;
     upgrade.hidden = !update;
     panel.classList.toggle('updating', update);
+    card.classList.toggle('regular', active.classList.contains('regular'));
+    title.style.color = active.style.getPropertyValue('--paw-label');
     if (update) {
       title.textContent = '新版 ' + version.latest;
       note.textContent = '当前 v' + version.current;
@@ -373,12 +430,14 @@ function pulseDetails(root) {
       upgrade.textContent = upgrade.disabled ? '处理中…' : '立即升级';
     } else {
       const key = active.dataset.metric;
-      const [name, scope, suffix, path] = pulseMetrics[key];
+      const [name, scope, suffix] = pulseMetrics[key];
       const source = active.querySelector('.compact, .value:not(.full)');
       const text = source.textContent;
       const size = text.match(/(?:ms|s|%)$/)?.[0] ?? '';
       const count = history.draw(svg, key);
-      mark.setAttribute('d', path);
+      mark.setAttribute('d', active.querySelector('.mark path').getAttribute('d'));
+      mark.parentElement.style.display = active.dataset.icon === 'none' ? 'none' : '';
+      mark.parentElement.style.color = active.style.getPropertyValue('--paw-iconColor');
       title.textContent = name;
       note.textContent = scope;
       placeholder.hidden = count > 1;
@@ -386,8 +445,12 @@ function pulseDetails(root) {
       value.textContent = size ? text.slice(0, -size.length) : text;
       unit.textContent = text === '—' ? '' : size || suffix;
       unit.classList.toggle('tokens', suffix === 'tokens');
+      unit.hidden = suffix === 'tokens' && text.length > 7;
       const tone = ['good', 'warn', 'bad', 'empty'].find(name => source.classList.contains(name));
-      card.style.setProperty('--accent', `var(--paw-${tone || (key === 'tps' ? 'good' : 'trend')})`);
+      const color = active.style.getPropertyValue('--paw-' + (tone || 'value'));
+      const fallback = active.parentElement.matches('.cache,.context') ? 'var(--paw-value, #20252b)' :
+        key === 'tps' ? 'var(--paw-good)' : 'var(--paw-trend)';
+      card.style.setProperty('--accent', color || (tone ? `var(--paw-${tone})` : fallback));
     }
     position();
   }

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,14 +39,21 @@ type windowMessage struct {
 	private        uint32
 }
 
-func chooseClient(window uintptr) string {
+func commonDialog(window uintptr) *syscall.LazyDLL {
 	var system [260]uint16
 	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&system[0])), uintptr(len(system)))
 	if n == 0 || n >= uintptr(len(system)) {
-		showMessage(window, "无法定位系统文件选择器。")
+		showMessage(window, "无法定位系统选择器。")
+		return nil
+	}
+	return syscall.NewLazyDLL(filepath.Join(syscall.UTF16ToString(system[:n]), "comdlg32.dll"))
+}
+
+func chooseClient(window uintptr) string {
+	dialog := commonDialog(window)
+	if dialog == nil {
 		return ""
 	}
-	dialog := syscall.NewLazyDLL(filepath.Join(syscall.UTF16ToString(system[:n]), "comdlg32.dll"))
 	type openFileName struct {
 		size                                     uint32
 		owner, instance                          uintptr
@@ -120,6 +128,8 @@ type installer struct {
 	picking                                                    uintptr
 	bar                                                        dataBar
 	fieldRows                                                  [len(defaultFields)]uintptr
+	styleButtons                                               [len(defaultFields)]uintptr
+	editor                                                     styleEditor
 	fieldBounds                                                [len(defaultFields)]image.Rectangle
 	drag                                                       *fieldDrag
 	previewSize                                                image.Point
@@ -267,7 +277,7 @@ func (t *installer) showPicker(id uintptr) {
 	if t.drag != nil {
 		user.NewProc("ReleaseCapture").Call()
 	}
-	pages := map[uintptr][]uintptr{0: t.mainControls, pickerID: t.pickerControls, fieldsID: t.fieldControls}
+	pages := map[uintptr][]uintptr{0: t.mainControls, pickerID: t.pickerControls, fieldsID: t.fieldControls, styleID: t.editor.controls}
 	previous := t.picking
 	t.picking = id
 	visibility := user.NewProc("ShowWindow")
@@ -282,7 +292,7 @@ func (t *installer) showPicker(id uintptr) {
 	focus := t.picker
 	switch id {
 	case 0:
-		if previous == fieldsID {
+		if previous == fieldsID || previous == styleID {
 			focus = t.fieldsButton
 		}
 		t.render()
@@ -290,6 +300,12 @@ func (t *installer) showPicker(id uintptr) {
 		focus = t.groupButtons[t.companionGroup]
 	case fieldsID:
 		focus = t.fieldRows[0]
+		if previous == styleID {
+			focus = t.styleButtons[t.editor.row]
+		}
+	case styleID:
+		t.loadStyle()
+		focus = t.editor.text
 	}
 	user.NewProc("SetFocus").Call(focus)
 	t.refreshSettings(false)
@@ -441,10 +457,15 @@ func runInstaller(home string, launch bool) error {
 	add("STATIC", "勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。", 0, 0, body, 24, 62, 436, 24)
 	for i := range t.fieldRows {
 		y := 90 + 44*i
-		t.fieldRows[i] = add("BUTTON", "", button, fieldID+uintptr(i), body, 24, y, 436, 38)
-		t.fieldBounds[i] = image.Rect(int(scale(24)), int(scale(y-3)), int(scale(24)+scale(436)), int(scale(y+41)))
+		t.fieldRows[i] = add("BUTTON", "", button, fieldID+uintptr(i), body, 24, y, 346, 38)
+		t.styleButtons[i] = add("BUTTON", "样式…", button, styleRowID+uintptr(i), body, 378, y, 82, 38)
+		t.fieldBounds[i] = image.Rect(int(scale(24)), int(scale(y-3)), int(scale(24)+scale(346)), int(scale(y+41)))
 	}
 	t.fieldSummary = add("STATIC", "", 0, 0, body, 24, 446, 436, 24)
+
+	controls = &t.editor.controls
+	t.editor.controls = append(t.editor.controls, done)
+	t.editor.addControls(add, title, bold, body, button)
 	if failed {
 		return errors.New("无法创建安装控件。")
 	}
@@ -479,9 +500,19 @@ func runInstaller(home string, launch bool) error {
 				continue
 			}
 		}
+		if msg.message == 0x100 && msg.window == t.editor.icon && (msg.wparam == 13 || msg.wparam == 27) {
+			if open, _, _ := user.NewProc("SendMessageW").Call(msg.window, 0x157, 0, 0); open != 0 { // CB_GETDROPPEDSTATE
+				user.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
+				continue
+			}
+		}
 		if msg.message == 0x100 && msg.wparam == 13 && (t.picking != 0 || msg.window == t.picker ||
 			msg.window == t.fieldsButton || msg.window == t.barToggle) { // Enter
-			user.NewProc("SendMessageW").Call(msg.window, 0xf5, 0, 0) // BM_CLICK
+			target := msg.window
+			if target == t.editor.text || target == t.editor.low || target == t.editor.high || target == t.editor.icon {
+				target = done
+			}
+			user.NewProc("SendMessageW").Call(target, 0xf5, 0, 0) // BM_CLICK
 			continue
 		}
 		if handled, _, _ := user.NewProc("IsDialogMessageW").Call(t.window, uintptr(unsafe.Pointer(&msg))); handled == 0 {
@@ -611,8 +642,23 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			t.drag = nil
 			t.refreshSettings(false)
 		}
+	case 0x7b: // WM_CONTEXTMENU
+		if i := slices.Index(t.editor.colors[:], wparam); i >= 0 && t.picking == styleID {
+			t.changeStyle(colorID+uintptr(i), message)
+			return 0
+		}
+		result, _, _ := user.NewProc("DefWindowProcW").Call(window, message, wparam, lparam)
+		return result
 	case 0x111: // WM_COMMAND
 		id := wparam & 0xffff
+		if t.picking == styleID {
+			if id == doneID || id == 2 {
+				t.showPicker(fieldsID)
+			} else {
+				t.changeStyle(id, wparam>>16)
+			}
+			return 0
+		}
 		switch id {
 		case actionID:
 			if t.client == "" && !t.running {
@@ -730,6 +776,9 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				field := &t.bar.Fields[id-fieldID]
 				field.Hidden = !field.Hidden
 				t.applyDataBar(true)
+			} else if id >= styleRowID && id < styleRowID+uintptr(len(t.styleButtons)) {
+				t.editor.row = int(id - styleRowID)
+				t.showPicker(styleID)
 			}
 		}
 	case 0x10: // WM_CLOSE
@@ -783,12 +832,18 @@ func (t *installer) drawButton(item uintptr) {
 		bg, fg = 0x443c38, 0xf6f2ef
 	}
 	row := int(button.id) - fieldID
+	style := t.bar.Styles[t.bar.Fields[t.editor.row].Key]
 	if t.drag != nil && row >= 0 && row == t.drag.to {
 		bg, fg = 0xd14f6b, 0xffffff
 	}
 	switch button.id {
 	case actionID, systemID + t.theme, hoverID + t.popupTrigger.Load(), classicID + t.companionGroup, doujieID + t.doubaoStyle:
 		bg, fg = 0xd14f6b, 0xffffff
+	case showLabelID, boldID, rangeID, fixedID:
+		if button.id == showLabelID && !style.HideLabel || button.id == boldID && !style.Regular ||
+			button.id == rangeID && !style.Fixed || button.id == fixedID && style.Fixed {
+			bg, fg = 0xd14f6b, 0xffffff
+		}
 	case uninstallID:
 		bg, fg = 0xededff, 0x3030bb
 		if dark {
@@ -829,6 +884,15 @@ func (t *installer) drawButton(item uintptr) {
 		if thumb := t.previews[t.companionKey(button.id-classicID)]; thumb != nil {
 			drawPreview(dc, bg, thumb, int(r.right+label.right)/2, int(r.bottom)/2)
 		}
+	} else if button.id >= colorID && button.id < colorID+colorCount {
+		h := uintptr(r.bottom)
+		rgb := style.rgb(int(button.id-colorID), dark)
+		gdi.NewProc("SetDCBrushColor").Call(dc, fg)
+		gdi.NewProc("Ellipse").Call(dc, h/3, h/4, h/3+h/2, h*3/4)
+		inset := max(1, h/24)
+		gdi.NewProc("SetDCBrushColor").Call(dc, uintptr(bits.ReverseBytes32(rgb)>>8))
+		gdi.NewProc("Ellipse").Call(dc, h/3+inset, h/4+inset, h/3+h/2-inset, h*3/4-inset)
+		label.left = r.bottom * 5 / 6
 	} else if button.id == barID {
 		h := uintptr(r.bottom)
 		x := h * 5 / 4
@@ -848,6 +912,9 @@ func (t *installer) drawButton(item uintptr) {
 			n = uintptr(copy(text[:], utf16.Encode([]rune(bar.Fields[row].title))))
 		}
 		field := bar.Fields[row]
+		if _, customized := bar.Styles[field.Key]; customized {
+			field.example = "已自定义"
+		}
 		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden)
 		label.left, label.right = r.bottom*3/2, r.right-r.bottom*3/2
 		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(field.example))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x26)

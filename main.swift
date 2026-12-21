@@ -30,6 +30,9 @@ enum PopupTrigger: String {
 enum MeterField: String, CaseIterable, Encodable {
     case tps, firstReplyMs, cache, sessionTokens, contextTokens, context, input, output
 
+    var dynamic: Bool { self == .cache || self == .contextTokens || self == .context }
+    var limits: (low: Int, high: Int) { self == .cache ? (50, 90) : (70, 90) }
+
     var label: (title: String, text: String, sample: String) {
         switch self {
         case .tps: return ("输出速度", "TPS", "46")
@@ -44,12 +47,48 @@ enum MeterField: String, CaseIterable, Encodable {
     }
 }
 
+struct FieldStyle: Codable, Equatable {
+    var value, label, iconColor, empty, good, warn, bad: String?
+    var icon, text: String?
+    var hideLabel = false
+    var regular = false
+    var fixed = false
+    var low, high: Int?
+
+    mutating func validate(for field: MeterField) {
+        for key in [\Self.value, \.label, \.iconColor, \.empty, \.good, \.warn, \.bad] {
+            guard let color = self[keyPath: key] else { continue }
+            if color.utf8.count != 7 || !color.hasPrefix("#") || !color.dropFirst().allSatisfy(\.isHexDigit) {
+                self[keyPath: key] = nil
+            }
+        }
+        if let icon, icon != "none", MeterField(rawValue: icon) == nil { self.icon = nil }
+        if let text {
+            let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.text = label.isEmpty ? nil : String(label.prefix(4))
+        }
+        let lower = low ?? field.limits.low, upper = high ?? field.limits.high
+        if !field.dynamic || lower < 1 || upper > 99 || lower >= upper {
+            low = nil
+            high = nil
+        }
+    }
+}
+
 struct MeterSettings {
     var showBar: Bool
     var order: [MeterField]
     var hidden: Set<MeterField>
+    var styles: [String: FieldStyle] = [:]
     var selected: [MeterField] { order.filter { !hidden.contains($0) } }
     var visible: [MeterField] { showBar ? selected : [] }
+    var visibleStyles: [String: FieldStyle] {
+        guard showBar, !styles.isEmpty else { return [:] }
+        return styles.filter { key, style in
+            guard let field = MeterField(rawValue: key) else { return false }
+            return !hidden.contains(field) && style != FieldStyle()
+        }
+    }
 
     init() {
         let prefs = UserDefaults.standard.dictionary(forKey: "meterSettings")
@@ -58,11 +97,20 @@ struct MeterSettings {
         var seen = Set<MeterField>()
         order = (saved + MeterField.allCases).filter { seen.insert($0).inserted }
         hidden = Set((prefs?["hidden"] as? [String] ?? []).compactMap(MeterField.init(rawValue:)))
+        let decoder = JSONDecoder()
+        for (key, data) in prefs?["styles"] as? [String: Data] ?? [:] {
+            guard let field = MeterField(rawValue: key),
+                  var style = try? decoder.decode(FieldStyle.self, from: data) else { continue }
+            style.validate(for: field)
+            if style != FieldStyle() { styles[key] = style }
+        }
     }
 
     func save() {
+        let encoder = JSONEncoder()
+        let saved = styles.compactMapValues { $0 == FieldStyle() ? nil : try? encoder.encode($0) }
         UserDefaults.standard.set(["showBar": showBar, "order": order.map(\.rawValue),
-                                   "hidden": hidden.map(\.rawValue)], forKey: "meterSettings")
+                                   "hidden": hidden.map(\.rawValue), "styles": saved], forKey: "meterSettings")
     }
 }
 
@@ -109,7 +157,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @Published var meter = MeterSettings() {
         didSet {
             meter.save()
-            if oldValue.visible != meter.visible { refresh() }
+            if oldValue.visible != meter.visible || oldValue.visibleStyles != meter.visibleStyles { refresh() }
         }
     }
     @Published var companionGroup = CompanionGroup(rawValue: UserDefaults.standard.string(forKey: "companionGroup") ?? "") ?? .classic {
@@ -553,9 +601,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let trigger = popupTrigger
         let companions = companionGroup.variant(doubaoStyle)
         let fields = meter.visible
+        let styles = meter.visibleStyles
         worker.async {
             let result = try? bridge.refresh(status: status, theme: theme, trigger: trigger, companions: companions,
-                                             fields: fields)
+                                             fields: fields, styles: styles)
             let message: String
             if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"
@@ -572,7 +621,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
                 let interval = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
                 let current = trigger == self.popupTrigger && companions == self.companionGroup.variant(self.doubaoStyle)
-                    && fields == self.meter.visible
+                    && fields == self.meter.visible && styles == self.meter.visibleStyles
                 let delay = current ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
                     owner?.refresh()

@@ -24,10 +24,11 @@ var defaultFields = [...]barField{
 type dataBar struct {
 	Hidden bool
 	Fields [len(defaultFields)]barField
+	Styles map[string]fieldStyle `json:",omitempty"`
 }
 
 func readDataBar() dataBar {
-	var buf [8192]uint16
+	var buf [8192]uint16 // Includes all eight styles and escaped labels.
 	size := uint32(unsafe.Sizeof(buf))
 	code, _, _ := regGetValue.Call(syscall.HKEY_CURRENT_USER,
 		uintptr(unsafe.Pointer(wide(settingsKey))), uintptr(unsafe.Pointer(wide("DataBar"))),
@@ -39,7 +40,7 @@ func readDataBar() dataBar {
 }
 
 func decodeDataBar(data []byte) dataBar {
-	bar := dataBar{Fields: defaultFields}
+	bar := dataBar{Fields: defaultFields, Styles: make(map[string]fieldStyle)}
 	var saved dataBar
 	if json.Unmarshal(data, &saved) != nil {
 		return bar
@@ -49,6 +50,9 @@ func decodeDataBar(data []byte) dataBar {
 	remaining := make(map[string]barField)
 	for _, f := range defaultFields {
 		remaining[f.Key] = f
+		if s := saved.Styles[f.Key].normalized(f.Key); s != (fieldStyle{}) {
+			bar.Styles[f.Key] = s
+		}
 	}
 	row := 0
 	for _, f := range append(saved.Fields[:], defaultFields[:]...) {
@@ -64,6 +68,7 @@ func decodeDataBar(data []byte) dataBar {
 
 type barSnapshot struct {
 	fields []string
+	styles map[string]fieldStyle
 }
 
 func (t *installer) applyDataBar(save bool) {
@@ -86,7 +91,14 @@ func (t *installer) applyDataBar(save bool) {
 	} else {
 		setText(t.fieldSummary, fmt.Sprintf("已选 %d 项", len(visible)))
 	}
-	t.visibleBar.Store(&barSnapshot{visible})
+	// The pipe goroutine must see the same revision of the order and styles.
+	styles := make(map[string]fieldStyle)
+	for _, key := range visible {
+		if s, ok := t.bar.Styles[key]; ok {
+			styles[key] = s
+		}
+	}
+	t.visibleBar.Store(&barSnapshot{visible, styles})
 	t.refreshSettings(save)
 	if save {
 		data, _ := json.Marshal(t.bar)

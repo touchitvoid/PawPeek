@@ -200,34 +200,93 @@ struct InstallerView: View {
             ForEach(fields.indices, id: \.self) { index in
                 let field = fields[index]
                 let previous = fields[..<index].last
+                let previousStyle = previous.flatMap { controller.meter.styles[$0.rawValue] }
                 let paired = field == .context && previous == .contextTokens || field == .contextTokens && previous == .context
                 if paired {
                     Text("·").foregroundStyle(.secondary).padding(.horizontal, spacing)
                 } else if previous != nil {
                     Divider().padding(.horizontal, spacing)
                 }
-                FieldPreview(field: field, size: size,
-                             sharedLabel: paired)
+                FieldPreview(field: field, meter: controller.meter, size: size,
+                             sharedLabel: paired && previousStyle?.hideLabel != true && previousStyle?.text == nil)
             }
         }
         .font(.system(size: size, weight: .medium)).minimumScaleFactor(0.8).frame(height: 14)
     }
 }
 
+private extension MeterField {
+    var symbol: String {
+        switch self {
+        case .tps: return "waveform.path.ecg"
+        case .firstReplyMs: return "stopwatch"
+        case .cache: return "arrow.clockwise.circle"
+        case .sessionTokens: return "square.3.layers.3d"
+        case .contextTokens: return "text.bubble"
+        case .context: return "chart.pie"
+        case .input: return "arrow.up"
+        case .output: return "arrow.down"
+        }
+    }
+}
+
+private extension FieldStyle {
+    func mark(for field: MeterField) -> MeterField? {
+        if let icon { return MeterField(rawValue: icon) }
+        return field == .tps || field == .input || field == .output ? field : nil
+    }
+
+    func usesArrow(for field: MeterField) -> Bool {
+        (field == .input || field == .output) && mark(for: field) == field
+    }
+
+    func color(_ key: KeyPath<FieldStyle, String?>, in scheme: ColorScheme) -> Color {
+        // Match the light and dark palettes in Pixel.js.
+        let dark = scheme == .dark
+        let fallback: Int
+        switch key {
+        case \.label, \.iconColor: fallback = dark ? 0xc2c5d0 : 0x606772
+        case \.empty: fallback = dark ? 0xaeb1bf : 0x858a91
+        case \.good: fallback = dark ? 0x65dda4 : 0x219b61
+        case \.warn: fallback = dark ? 0xffca69 : 0xaf7600
+        case \.bad: fallback = dark ? 0xff8589 : 0xce2e33
+        default: fallback = dark ? 0xf5f5f8 : 0x20252b
+        }
+        let rgb = self[keyPath: key].flatMap { Int($0.dropFirst(), radix: 16) } ?? fallback
+        return Color(red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    func sampleColor(for field: MeterField, in scheme: ColorScheme) -> Color {
+        guard field.dynamic && !fixed else { return color(\.value, in: scheme) }
+        let low = low ?? field.limits.low, high = high ?? field.limits.high
+        if field == .cache {
+            return color(99 < low ? \.bad : 99 < high ? \.warn : \.good, in: scheme)
+        }
+        return color(63 < low ? \.good : 63 <= high ? \.warn : \.bad, in: scheme)
+    }
+}
+
 private struct FieldPreview: View {
     let field: MeterField
+    let meter: MeterSettings
     var size: CGFloat = 12
     var sharedLabel = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let style = meter.styles[field.rawValue] ?? FieldStyle()
+        let mark = style.mark(for: field)
+        let valueColor = style.sampleColor(for: field, in: scheme)
+        let arrow = style.usesArrow(for: field)
+        let label = Text(style.text ?? field.label.text).foregroundStyle(style.color(\.label, in: scheme))
         HStack(spacing: 2) {
-            if field == .input || field == .output {
-                Image(systemName: field == .input ? "arrow.up" : "arrow.down")
-            } else if !sharedLabel && field != .tps {
-                Text(field.label.text).foregroundStyle(.secondary)
+            if let mark {
+                Image(systemName: mark.symbol).foregroundStyle(style.color(\.iconColor, in: scheme))
             }
-            Text(field.label.sample).monospacedDigit().bold()
-            if field == .tps { Text(field.label.text).foregroundStyle(.secondary) }
+            if field != .tps && !style.hideLabel && (style.text != nil || !arrow && !sharedLabel) { label }
+            Text(field.label.sample).monospacedDigit().fontWeight(style.regular ? .regular : .bold)
+                .foregroundStyle(valueColor).layoutPriority(1)
+            if field == .tps && !style.hideLabel { label }
         }
         .font(.system(size: size, weight: .medium)).lineLimit(1)
     }
@@ -237,8 +296,17 @@ struct FieldChooser: View {
     @ObservedObject var controller: Controller
     let accent: Color
     @Environment(\.dismiss) private var dismiss
+    @State private var editing: MeterField?
 
     var body: some View {
+        if let editing {
+            FieldStyleEditor(controller: controller, field: editing, accent: accent) { self.editing = nil }
+        } else {
+            fields
+        }
+    }
+
+    private var fields: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("数据栏字段").font(.system(size: 18, weight: .semibold))
@@ -249,7 +317,7 @@ struct FieldChooser: View {
                     settings.hidden = []
                     controller.meter = settings
                 }
-                .help("恢复默认勾选和顺序")
+                .help("恢复默认勾选和顺序，保留各字段样式")
                 Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             Text("勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。")
@@ -265,7 +333,10 @@ struct FieldChooser: View {
                             }
                         )).toggleStyle(.checkbox)
                         Spacer()
-                        FieldPreview(field: field)
+                        FieldPreview(field: field, meter: controller.meter)
+                        Button("样式…") { editing = field }
+                            .buttonStyle(.borderless).foregroundStyle(accent)
+                            .accessibilityLabel("\(field.label.title)样式")
                         Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
                             .accessibilityLabel("拖动排序")
                     }
@@ -291,6 +362,149 @@ struct FieldChooser: View {
         .padding(20).frame(width: 448)
         .background(.background)
         .onExitCommand { dismiss() }
+    }
+}
+
+struct FieldStyleEditor: View {
+    @ObservedObject var controller: Controller
+    let field: MeterField
+    let accent: Color
+    let done: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    private var style: FieldStyle {
+        get { controller.meter.styles[field.rawValue] ?? FieldStyle() }
+        nonmutating set {
+            var next = newValue
+            next.validate(for: field)
+            if next.hideLabel != style.hideLabel || next.fixed != style.fixed || next.icon != style.icon ||
+                (next.usesArrow(for: field) && next.text == nil && style.text != nil) {
+                closeColorPanel()
+            }
+            controller.meter.styles[field.rawValue] = next == FieldStyle() ? nil : next
+        }
+    }
+
+    private func closeColorPanel() {
+        if NSColorPanel.sharedColorPanelExists { NSColorPanel.shared.close() }
+    }
+
+    private func colorControl(_ title: String, _ key: WritableKeyPath<FieldStyle, String?>) -> some View {
+        HStack(spacing: 5) {
+            ColorPicker(title, selection: Binding(
+                get: {
+                    return style.color(key, in: scheme)
+                },
+                set: { color in
+                    guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+                    let components = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent]
+                    style[keyPath: key] = "#" + components.map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+                }
+            ), supportsOpacity: false)
+            Button { style[keyPath: key] = nil } label: { Image(systemName: "arrow.counterclockwise") }
+                .buttonStyle(.borderless).disabled(style[keyPath: key] == nil)
+                .help("恢复\(title)默认颜色").accessibilityLabel("恢复\(title)默认颜色")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("\(field.label.title)样式").font(.system(size: 18, weight: .semibold))
+                Spacer()
+                Button("恢复默认") { style = FieldStyle() }.disabled(style == FieldStyle())
+                Button("完成", action: done).keyboardShortcut(.defaultAction)
+            }
+            HStack {
+                Text("预览").foregroundStyle(.secondary)
+                Spacer()
+                FieldPreview(field: field, meter: controller.meter, size: 16)
+                Spacer()
+                Text("无数据").foregroundStyle(.secondary)
+                Text("—").fontWeight(style.regular ? .regular : .bold).foregroundStyle(style.color(\.empty, in: scheme))
+            }
+            .padding(.horizontal, 14).frame(height: 54)
+            .background(Color(nsColor: .controlBackgroundColor), in: InstallerFocus.shape)
+            .overlay(InstallerFocus.shape.stroke(accent.opacity(0.3)))
+
+            HStack {
+                Text("图标").frame(width: 86, alignment: .leading)
+                Picker("图标", selection: Binding(get: { style.icon ?? "" }, set: { style.icon = $0.isEmpty ? nil : $0 })) {
+                    Text("自动").tag("")
+                    Text("隐藏").tag("none")
+                    Divider()
+                    ForEach(MeterField.allCases, id: \.self) { mark in
+                        Label(mark.label.title, systemImage: mark.symbol).tag(mark.rawValue)
+                    }
+                }
+                .labelsHidden().frame(width: 148)
+                Spacer()
+                let mark = style.mark(for: field)
+                colorControl("图标颜色", \.iconColor).disabled(mark == nil)
+            }
+            HStack {
+                Toggle("显示标签", isOn: Binding(get: { !style.hideLabel }, set: { style.hideLabel = !$0 }))
+                    .frame(width: 86, alignment: .leading)
+                let arrow = style.usesArrow(for: field)
+                TextField(arrow ? "留空仅显示箭头" : "自动 · \(field.label.text)", text: Binding(
+                    get: { style.text ?? "" }, set: { style.text = $0 }
+                ))
+                .textFieldStyle(.roundedBorder).frame(width: 148).disabled(style.hideLabel)
+                .accessibilityLabel("短标签，最多 4 个字").help("最多 4 个字，留空使用默认标签")
+                Spacer()
+                colorControl("标签颜色", \.label).disabled(style.hideLabel || arrow && style.text == nil)
+            }
+            HStack {
+                Toggle("数值加粗", isOn: Binding(get: { !style.regular }, set: { style.regular = !$0 }))
+                Spacer()
+                colorControl("无数据时", \.empty)
+            }
+            Divider()
+            HStack {
+                Text("数值颜色").fontWeight(.medium).frame(width: 86, alignment: .leading)
+                if field.dynamic {
+                    Picker("数值颜色", selection: Binding(get: { style.fixed }, set: { style.fixed = $0 })) {
+                        Text("按区间").tag(false)
+                        Text("固定").tag(true)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 148)
+                }
+                Spacer()
+                if !field.dynamic || style.fixed {
+                    colorControl("固定颜色", \.value)
+                }
+            }
+            if field.dynamic && !style.fixed { ranges }
+        }
+        .padding(20).frame(width: 448)
+        .background(.background)
+        .onDisappear(perform: closeColorPanel)
+        .onExitCommand(perform: done)
+    }
+
+    private var ranges: some View {
+        let low = style.low ?? field.limits.low, high = style.high ?? field.limits.high
+        let cache = field == .cache
+        return VStack(spacing: 14) {
+            HStack {
+                Text(cache ? "按缓存命中率" : "按上下文占用率").foregroundStyle(.secondary)
+                Spacer()
+                Stepper("下限 \(low)%", value: Binding(
+                    get: { low }, set: { style.low = $0 == field.limits.low ? nil : $0 }
+                ), in: 1...(high - 1))
+                Stepper("上限 \(high)%", value: Binding(
+                    get: { high }, set: { style.high = $0 == field.limits.high ? nil : $0 }
+                ), in: (low + 1)...99)
+            }
+            HStack {
+                colorControl("< \(low)%", cache ? \.bad : \.good)
+                Spacer()
+                colorControl(cache ? "\(low)% 至 < \(high)%" : "\(low)% 至 \(high)%", \.warn)
+                Spacer()
+                colorControl(cache ? "≥ \(high)%" : "> \(high)%", cache ? \.good : \.bad)
+            }
+        }
+        .monospacedDigit()
     }
 }
 

@@ -122,7 +122,7 @@ function attachPulse(render) {
             syncFocus();
         }
         if (pending !== null) {
-            render(shadow, pending.data, pending.variant, pending.fields);
+            render(shadow, pending.data, pending.variant, pending.fields, pending.styles);
             if (!artOnly) {
                 details ??= pulseDetails(shadow);
                 details.update(pending.data, pending.version, pending.trigger);
@@ -177,7 +177,7 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields) {
+        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles) {
             if (disposed) return;
             const hideBar = fields?.length === 0;
             if (data == null || (!current && !hideBar)) return clear();
@@ -194,8 +194,8 @@ function attachPulse(render) {
             }
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
-                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields]);
-            pending = signature === rendered ? null : {data, version, trigger, variant, fields, signature};
+                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles]);
+            pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, signature};
             sync(current);
             const upgrade = details?.takeUpgrade();
             if (upgrade) rendered = null;
@@ -235,13 +235,13 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme, trigger, variant, fields) {
+        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}) {
             const current = pulseThread();
             const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields);
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");
