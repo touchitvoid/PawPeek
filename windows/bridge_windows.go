@@ -140,6 +140,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 				return errors.New("未能接入，请先完全退出已打开的 Codex，再重新启动")
 			}
 			return waitErr
+		case <-t.themeChanged:
 		case <-ticker.C:
 		}
 	}
@@ -292,7 +293,7 @@ func (b *pipeBridge) detach(id string) {
 func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool) {
 	for range 2 {
 		update := b.installer.updates.Load()
-		args, err := json.Marshal([]any{page.key, page.reader.read(home, page.key), update})
+		args, err := json.Marshal([]any{page.key, page.reader.read(home, page.key), update, b.installer.appearance.Load()})
 		var state struct {
 			Key     *string
 			Mounted bool

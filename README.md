@@ -19,6 +19,8 @@ PawPeek 在 Codex 桌面客户端的输入框上方显示本地会话用量。�
 - **macOS** 会添加 PawPeek 登录项。若系统提示需要授权，点击「打开登录项设置」允许 PawPeek。以后从 Dock 启动 Codex 时，客户端会自动重开一次。也可以直接在窗口里点击「打开 Codex」。已有任务时请等任务结束再选「重启并接入 Codex」。
 - **Windows** 会为当前用户创建开始菜单快捷方式「Codex (PawPeek)」。请先退出原客户端，再用这个快捷方式或窗口里的「打开 Codex」启动。对 Microsoft Store 版 Codex，PawPeek 会优先使用经核验的 `chatgpt-desktop.exe` 应用执行别名。原来的 Codex 快捷方式保持不变。移动 EXE 前请先卸载接入。
 
+在 PawPeek 窗口的「主题」中可选「跟随系统」（默认）、「浅色」或「深色」。切换后，管理窗口、用量栏和详情弹窗会同步变色，无需重启 Codex。PawPeek 会记住你的选择，不影响 Codex 自身的主题。
+
 关闭管理窗口后，用量栏继续运行。重新打开 PawPeek 可以隐藏、显示用量栏或卸载。**卸载**会移除用量栏和 PawPeek 的登录项或快捷方式，保留 Codex 及会话数据。为避免打断对话，已有连接会保留到客户端退出。要删除 PawPeek 本身，请在卸载接入并退出客户端后删除应用或 EXE。
 
 默认构建没有 Apple Developer ID 公证或 Windows Authenticode 签名，系统可能拦截运行。请核对发布来源和 `SHA256SUMS`，不要关闭系统安全检查。也可以从可信源码自行构建。

@@ -7,8 +7,9 @@ struct InstallerView: View {
     let companions: NSImage
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var green: Color { scheme == .dark ? .green : Color(red: 0.13, green: 0.61, blue: 0.38) }
+    private var green: Color { scheme == .dark ? Color(red: 0.42, green: 0.87, blue: 0.65) : Color(red: 0.08, green: 0.47, blue: 0.28) }
     private let violet = Color(red: 0.42, green: 0.31, blue: 0.82)
+    private var accent: Color { scheme == .dark ? Color(red: 0.73, green: 0.65, blue: 1) : violet }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,7 +40,7 @@ struct InstallerView: View {
                         .padding(.horizontal, 6).padding(.vertical, 5)
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .modifier(InstallerFocus(color: violet))
+                    .modifier(InstallerFocus(color: accent))
                     .disabled(updates.busy || controller.busy)
                 }
             }
@@ -49,7 +50,7 @@ struct InstallerView: View {
                     .resizable().frame(width: 258, height: 86).frame(height: 58).clipped()
                     .zIndex(1)
                 HStack(spacing: 0) {
-                    Image(systemName: "waveform.path.ecg").foregroundStyle(violet)
+                    Image(systemName: "waveform.path.ecg").foregroundStyle(accent)
                     Text(" 46.8 ").bold() + Text("TPS").foregroundColor(.secondary)
                     Divider().padding(.horizontal, 13)
                     Text("缓存 ").foregroundColor(.secondary) + Text("99.6%").bold().foregroundColor(green)
@@ -60,13 +61,27 @@ struct InstallerView: View {
                 }
                 .font(.system(size: 12)).monospacedDigit().frame(height: 14)
                 .frame(maxWidth: .infinity).padding(.vertical, 11)
-                .background(.background, in: RoundedRectangle(cornerRadius: 11))
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(violet.opacity(0.3)))
+                .background(Color.white.opacity(scheme == .dark ? 0.07 : 0.9), in: RoundedRectangle(cornerRadius: 11))
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(accent.opacity(0.3)))
                 .shadow(color: violet.opacity(0.09), radius: 9, y: 4)
             }
             .accessibilityElement(children: .ignore).accessibilityLabel("用量栏效果预览")
             .help("示例数据，实际用量会显示在 Codex 输入框上方")
-            .padding(.vertical, 23)
+            .padding(.top, 16).padding(.bottom, 14)
+
+            HStack {
+                Label("主题", systemImage: "circle.lefthalf.filled")
+                    .font(.system(size: 13, weight: .medium))
+                Spacer()
+                Picker("主题", selection: $controller.theme) {
+                    ForEach(PawPeekTheme.allCases, id: \.self) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 252)
+                .disabled(controller.busy)
+            }
+            .padding(.bottom, 18)
 
             HStack(spacing: 10) {
                 if let url = controller.clientURL {
@@ -99,7 +114,7 @@ struct InstallerView: View {
                 }
                 Button(controller.actionTitle, action: controller.performAction)
                     .buttonStyle(InstallerButton(color: violet, filled: true))
-                    .modifier(InstallerFocus(color: violet))
+                    .modifier(InstallerFocus(color: accent))
             }
             .disabled(controller.busy)
         }

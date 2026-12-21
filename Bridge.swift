@@ -69,7 +69,7 @@ final class Bridge {
         for id in Array(pages.keys) { detach(id) }
     }
 
-    private func update(_ page: Page, status: UpdateStatus?, upgrade: inout String?, retry: Bool = true) throws -> Bool {
+    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, upgrade: inout String?, retry: Bool = true) throws -> Bool {
         let now = Date()
         if !page.key.isEmpty && now >= page.nextLookup {
             page.source = Session.find(key: page.key, home: home)
@@ -80,7 +80,7 @@ final class Bridge {
         let key = String(decoding: try encoder.encode(page.key), as: UTF8.self)
         let data = String(decoding: try encoder.encode(usage), as: UTF8.self)
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON))"
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)')"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
         }
@@ -92,13 +92,13 @@ final class Bridge {
             page.source = nil
             page.nextLookup = .distantPast
             // Resolve the new thread immediately, bounded even during rapid navigation.
-            if retry && !current.isEmpty { return try update(page, status: status, upgrade: &upgrade, retry: false) }
+            if retry && !current.isEmpty { return try update(page, status: status, theme: theme, upgrade: &upgrade, retry: false) }
             return false
         }
         return state["mounted"] as? Bool == true
     }
 
-    func refresh(status: UpdateStatus?) throws -> (count: Int, upgrade: String?) {
+    func refresh(status: UpdateStatus?, theme: PawPeekTheme) throws -> (count: Int, upgrade: String?) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
@@ -112,7 +112,7 @@ final class Bridge {
             do {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
-                if try update(page, status: status, upgrade: &upgrade) { count += 1 }
+                if try update(page, status: status, theme: theme, upgrade: &upgrade) { count += 1 }
             } catch {
                 // Navigations invalidate the isolated world. Rebind only the affected window.
                 detach(id)

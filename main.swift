@@ -3,6 +3,26 @@ import SwiftUI
 import ServiceManagement
 import OSLog
 
+enum PawPeekTheme: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 private func updateLoginItem(_ enabled: Bool) throws {
     let service = SMAppService.mainApp
     let status = service.status
@@ -11,6 +31,13 @@ private func updateLoginItem(_ enabled: Bool) throws {
 }
 
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
+    @Published var theme = PawPeekTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system {
+        didSet {
+            UserDefaults.standard.set(theme.rawValue, forKey: "theme")
+            NSApp.appearance = theme.appearance
+            refresh()
+        }
+    }
     @Published private(set) var installed = UserDefaults.standard.bool(forKey: "autoAttach")
     @Published private(set) var busy = false
     @Published private(set) var clientURL: URL?
@@ -69,6 +96,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
+        NSApp.appearance = theme.appearance
         let event = NSAppleEventManager.shared().currentAppleEvent
         let login = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         if login && !installed { NSApp.terminate(nil); return }
@@ -360,8 +388,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         guard installed, enabled, !refreshing, let bridge else { return }
         refreshing = true
         let status = MainActor.assumeIsolated { updates.status }
+        // Codex can override its own appearance independently of the system.
+        let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+        let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
         worker.async {
-            let result = try? bridge.refresh(status: status)
+            let result = try? bridge.refresh(status: status, theme: theme)
             let message: String
             if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"

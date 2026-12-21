@@ -117,9 +117,10 @@ function attachPulse(render) {
     });
 
     return {
-        update(data, current = pulseThread(), version = null) {
+        update(data, current = pulseThread(), version = null, theme = "system") {
             if (disposed) return;
             if (data == null || !current) return clear();
+            if (host.dataset.theme !== theme) host.dataset.theme = theme;
             if (thread !== current) details?.reset();
             thread = current;
             pending = {data, version};
@@ -160,12 +161,12 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version) {
+        refresh(expected, data, version, theme) {
             const current = pulseThread();
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version);
+            const upgrade = view.update(visible || null, current, version, theme);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");

@@ -70,14 +70,19 @@ func chooseClient(window uintptr) string {
 }
 
 const (
-	wmLaunch    = 0x8001
-	wmDispatch  = 0x8002
-	actionID    = 100
-	uninstallID = 101
-	chooseID    = 102
-	updateID    = 103
-	updateTimer = 1
-	exitTimer   = 2
+	wmLaunch       = 0x8001
+	wmDispatch     = 0x8002
+	actionID       = 100
+	uninstallID    = 101
+	chooseID       = 102
+	updateID       = 103
+	systemID       = 104
+	lightID        = 105
+	darkID         = 106
+	themeKey       = `Software\PawPeek`
+	darkBackground = 0x24201e
+	updateTimer    = 1
+	exitTimer      = 2
 )
 
 type installer struct {
@@ -85,6 +90,10 @@ type installer struct {
 	home, shortcut, client, selected, message                  string
 	installed, running                                         bool
 	enabled                                                    atomic.Bool
+	theme                                                      uint32
+	darkBrush                                                  uintptr
+	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
+	themeChanged                                               chan struct{}
 	dispatch                                                   chan func()
 	updates                                                    atomic.Pointer[updateStatus]
 	checking, manualUpdate                                     bool
@@ -98,7 +107,49 @@ func showMessage(owner uintptr, text string) {
 	user.NewProc("MessageBoxW").Call(owner, uintptr(unsafe.Pointer(wide(text))), uintptr(unsafe.Pointer(wide("PawPeek"))), 0x40)
 }
 
-var gdi = syscall.NewLazyDLL("gdi32.dll")
+var (
+	gdi             = syscall.NewLazyDLL("gdi32.dll")
+	regGetValue     = syscall.NewLazyDLL("advapi32.dll").NewProc("RegGetValueW")
+	shSetValue      = syscall.NewLazyDLL(filepath.Join(os.Getenv("SystemRoot"), "System32", "shlwapi.dll")).NewProc("SHSetValueW")
+	dwmSetAttribute = syscall.NewLazyDLL(filepath.Join(os.Getenv("SystemRoot"), "System32", "dwmapi.dll")).NewProc("DwmSetWindowAttribute")
+)
+
+func readSetting(key, name string, fallback uint32) uint32 {
+	var value uint32
+	size := uint32(unsafe.Sizeof(value))
+	code, _, _ := regGetValue.Call(
+		syscall.HKEY_CURRENT_USER, uintptr(unsafe.Pointer(wide(key))), uintptr(unsafe.Pointer(wide(name))),
+		0x10, 0, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&size))) // RRF_RT_REG_DWORD
+	if code != 0 {
+		return fallback
+	}
+	return value
+}
+
+func (t *installer) applyTheme() {
+	appearance := "light"
+	var dark int32
+	if t.theme == darkID-systemID || (t.theme == 0 && readSetting(
+		`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, "AppsUseLightTheme", 1) == 0) {
+		appearance, dark = "dark", 1
+	}
+	if t.appearance.Load() != appearance {
+		t.appearance.Store(appearance)
+		if dwmSetAttribute.Find() == nil {
+			// DWMWA_USE_IMMERSIVE_DARK_MODE used attribute 19 on older Windows 10.
+			if hr, _, _ := dwmSetAttribute.Call(t.window, 20, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark)); int32(hr) < 0 {
+				dwmSetAttribute.Call(t.window, 19, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
+			}
+		}
+		if t.running {
+			select {
+			case t.themeChanged <- struct{}{}:
+			default:
+			}
+		}
+	}
+	user.NewProc("RedrawWindow").Call(t.window, 0, 0, 0x85) // invalidate and erase all children
+}
 
 func runInstaller(home string, launch bool) error {
 	user.NewProc("SetProcessDPIAware").Call()
@@ -112,7 +163,16 @@ func runInstaller(home string, launch bool) error {
 	if err != nil {
 		return err
 	}
-	t := &installer{home: home, shortcut: path, dispatch: make(chan func(), 8)}
+	t := &installer{home: home, shortcut: path, dispatch: make(chan func(), 8), themeChanged: make(chan struct{}, 1)}
+	t.theme = readSetting(themeKey, "Theme", 0)
+	if t.theme > darkID-systemID {
+		t.theme = 0
+	}
+	t.darkBrush, _, _ = gdi.NewProc("CreateSolidBrush").Call(darkBackground)
+	if t.darkBrush == 0 {
+		return errors.New("无法创建窗口画刷。")
+	}
+	defer gdi.NewProc("DeleteObject").Call(t.darkBrush)
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	icon, _, _ := user.NewProc("LoadIconW").Call(instance, 1)
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
@@ -125,7 +185,7 @@ func runInstaller(home string, launch bool) error {
 	scale := func(n int) uintptr { return uintptr((n*int(dpi) + 48) / 96) }
 	const style = 0x00ca0000 // caption, system menu, minimize
 	var rect struct{ left, top, right, bottom int32 }
-	rect.right, rect.bottom = int32(scale(484)), int32(scale(304))
+	rect.right, rect.bottom = int32(scale(484)), int32(scale(356))
 	user.NewProc("AdjustWindowRect").Call(uintptr(unsafe.Pointer(&rect)), style, 0)
 	width, height := uintptr(rect.right-rect.left), uintptr(rect.bottom-rect.top)
 	screenW, _, _ := user.NewProc("GetSystemMetrics").Call(0)
@@ -169,13 +229,18 @@ func runInstaller(home string, launch bool) error {
 	add("STATIC", "Codex 客户端", 0, 0, bold, 24, 112, 300, 22)
 	t.path = add("STATIC", "", 0x8080, 0, body, 24, 138, 310, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
 	t.choose = add("BUTTON", "选择客户端…", button, chooseID, body, 352, 120, 108, 32)
-	t.status = add("STATIC", "", 0, 0, bold, 24, 178, 436, 23)
-	t.hint = add("STATIC", "", 0, 0, body, 24, 205, 436, 40)
-	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 244, 134, 38)
-	t.action = add("BUTTON", "", button, actionID, bold, 300, 244, 160, 38)
+	add("STATIC", "主题", 0, 0, bold, 24, 182, 80, 22)
+	add("BUTTON", "跟随系统", button, systemID, body, 120, 176, 124, 32)
+	add("BUTTON", "浅色", button, lightID, body, 252, 176, 100, 32)
+	add("BUTTON", "深色", button, darkID, body, 360, 176, 100, 32)
+	t.status = add("STATIC", "", 0, 0, bold, 24, 230, 436, 23)
+	t.hint = add("STATIC", "", 0, 0, body, 24, 257, 436, 38)
+	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 296, 134, 38)
+	t.action = add("BUTTON", "", button, actionID, bold, 300, 296, 160, 38)
 	if failed {
 		return errors.New("无法创建安装控件。")
 	}
+	t.applyTheme()
 	t.load()
 	if launch && t.installed && t.client != "" {
 		t.start()
@@ -303,6 +368,10 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		} else if wparam == exitTimer && t.permit != nil {
 			t.updateFailed(errors.New("Codex 尚未退出，已取消本次重启。可以稍后重试。"))
 		}
+	case 0x1a, 0x31a: // WM_SETTINGCHANGE, WM_THEMECHANGED
+		if t.window != 0 && t.theme == 0 {
+			t.applyTheme()
+		}
 	case 0x111: // WM_COMMAND
 		switch wparam & 0xffff {
 		case actionID:
@@ -352,6 +421,18 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.client, t.selected = client, client
 				t.render()
 			}
+		case systemID, lightID, darkID:
+			theme := uint32(wparam&0xffff) - systemID
+			if theme != t.theme {
+				code, _, _ := shSetValue.Call(syscall.HKEY_CURRENT_USER,
+					uintptr(unsafe.Pointer(wide(themeKey))), uintptr(unsafe.Pointer(wide("Theme"))),
+					syscall.REG_DWORD, uintptr(unsafe.Pointer(&theme)), unsafe.Sizeof(theme))
+				t.theme = theme
+				t.applyTheme()
+				if code != 0 {
+					showMessage(window, "无法保存主题设置，仅本次生效。")
+				}
+			}
 		case updateID:
 			t.checkUpdates(true)
 		case 2: // IDCANCEL
@@ -365,10 +446,24 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		}
 	case 0x2b: // WM_DRAWITEM
 		if lparam != 0 {
-			drawButton(lparam)
+			t.drawButton(lparam)
 			return 1
 		}
-	case 0x138: // WM_CTLCOLORSTATIC
+	case 0x14: // WM_ERASEBKGND
+		if t.appearance.Load() == "dark" {
+			var rect [4]int32
+			user.NewProc("GetClientRect").Call(window, uintptr(unsafe.Pointer(&rect)))
+			user.NewProc("FillRect").Call(wparam, uintptr(unsafe.Pointer(&rect)), t.darkBrush)
+			return 1
+		}
+		result, _, _ := user.NewProc("DefWindowProcW").Call(window, message, wparam, lparam)
+		return result
+	case 0x135, 0x138: // WM_CTLCOLORBTN, WM_CTLCOLORSTATIC
+		if t.appearance.Load() == "dark" {
+			gdi.NewProc("SetTextColor").Call(wparam, 0xf6f2ef)
+			gdi.NewProc("SetBkColor").Call(wparam, darkBackground)
+			return t.darkBrush
+		}
 		brush, _, _ := user.NewProc("GetSysColorBrush").Call(5)
 		return brush
 	default:
@@ -378,7 +473,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 	return 0
 }
 
-func drawButton(item uintptr) {
+func (t *installer) drawButton(item uintptr) {
 	var button struct {
 		kind, id, index, action, state uint32
 		window, dc                     uintptr
@@ -388,14 +483,24 @@ func drawButton(item uintptr) {
 	kernel.NewProc("RtlMoveMemory").Call(uintptr(unsafe.Pointer(&button)), item, unsafe.Sizeof(button))
 	dc := button.dc
 	bg, fg := uintptr(0xfaf5f4), uintptr(0x50382e)
+	dark := t.appearance.Load() == "dark"
+	if dark {
+		bg, fg = 0x443c38, 0xf6f2ef
+	}
 	switch button.id {
-	case actionID:
+	case actionID, systemID + t.theme:
 		bg, fg = 0xd14f6b, 0xffffff
 	case uninstallID:
 		bg, fg = 0xededff, 0x3030bb
+		if dark {
+			bg, fg = 0x322d51, 0xbebaff
+		}
 	}
 	if button.state&4 != 0 { // ODS_DISABLED
 		bg, fg = 0xefefef, 0x777777
+		if dark {
+			bg, fg = 0x37322f, 0xaaa39f
+		}
 	} else if button.state&1 != 0 { // ODS_SELECTED
 		bg, fg = 0xa73d54, 0xffffff
 	}
@@ -409,6 +514,9 @@ func drawButton(item uintptr) {
 	gdi.NewProc("SetTextColor").Call(dc, fg)
 	gdi.NewProc("SetBkMode").Call(dc, 1)
 	r := &button.rect
+	if dark {
+		user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(r)), t.darkBrush)
+	}
 	radius := uintptr(r.bottom / 2)
 	gdi.NewProc("RoundRect").Call(dc, 0, 0, uintptr(r.right), uintptr(r.bottom), radius, radius)
 	font, _, _ := user.NewProc("SendMessageW").Call(button.window, 0x31, 0, 0)

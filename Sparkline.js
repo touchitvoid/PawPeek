@@ -40,7 +40,7 @@ class PulseHistory {
       const line = element('path', { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6,
         'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
       const halo = element('circle', { cx: 185, r: 5, fill: 'currentColor', opacity: .14 });
-      const dot = element('circle', { cx: 185, r: 2.6, fill: 'currentColor', stroke: 'white', 'stroke-width': 1 });
+      const dot = element('circle', { cx: 185, r: 2.6, fill: 'currentColor', stroke: 'var(--paw-panel, white)', 'stroke-width': 1 });
       svg.setAttribute('viewBox', '0 0 190 28');
       svg.replaceChildren(gradient, area, line, halo, dot);
       chart = { area, line, halo, dot };
