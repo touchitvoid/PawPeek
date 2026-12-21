@@ -28,7 +28,7 @@ function pulseIcon(parent, path) {
   return shape;
 }
 
-function renderPulse(shadowRoot, data) {
+function renderPulse(shadowRoot, data, variant = 'classic') {
   const doc = shadowRoot.ownerDocument;
   const valid = n => Number.isFinite(n) && n >= 0;
   const percent = n => !valid(n) ? '—' : n >= .9995 && n < 1 ? '<100%' : (n * 100).toFixed(1) + '%';
@@ -69,13 +69,18 @@ function renderPulse(shadowRoot, data) {
         :host(:not([data-theme="light"])) { ${dark} }
       }
       .meter { container-type:inline-size; min-width:0; }
-      /* Fit the five faces without the transparent space above and below them. */
-      .companions { display:block; position:relative; z-index:1; pointer-events:none; user-select:none;
-        width:clamp(184px, 46cqi, 252px); max-width:calc(100% - 68px); aspect-ratio:4.5;
-        object-fit:cover; object-position:50% 48%; margin:0 auto clamp(-4px, -.75cqi, -2px); }
-      @media (max-height:600px) { .companions { width:180px; } }
-      @container (max-width:275px) { .companions { width:120px; } }
-      .companions:has(+ .pulse[hidden]) { display:none; }
+      .companions { display:flex; align-items:flex-end; position:relative; z-index:1; pointer-events:none; user-select:none;
+        width:max-content; max-width:58cqi; margin:0 auto clamp(-4px, -.75cqi, -2px); }
+      .companions img { min-width:0; max-height:58px; }
+      /* Only the original artwork has transparent padding above and below the faces. */
+      .companions[data-variant="classic"] { width:clamp(184px, 46cqi, 252px); max-width:calc(100% - 68px); aspect-ratio:4.5; }
+      .companions[data-variant="classic"] img { width:100%; height:100%; object-fit:cover; object-position:50% 48%; }
+      @media (max-height:600px) {
+        .companions img { max-height:40px; }
+        .companions[data-variant="classic"] { width:180px; }
+      }
+      @container (max-width:275px) { .companions[data-variant="classic"] { width:120px; } }
+      .companions:has(img[hidden], + .pulse[hidden]) { display:none; }
       .pulse:not([hidden]) { display:flex; align-items:center; position:relative;
         /* Match the native working timer's leading-5, py-1.5 and border-border/80. */
         box-sizing:border-box; height:calc(var(--spacing, 4px) * 8 + 2px);
@@ -164,12 +169,8 @@ function renderPulse(shadowRoot, data) {
     bar.className = 'pulse';
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', 'Codex 用量');
-    const companions = doc.createElement('img');
+    const companions = doc.createElement('div');
     companions.className = 'companions';
-    companions.alt = '';
-    companions.draggable = false;
-    companions.onerror = () => companions.remove();
-    companions.src = companionArt;
     box.append(companions, bar);
     shadowRoot.append(style, box);
 
@@ -227,6 +228,20 @@ function renderPulse(shadowRoot, data) {
     label(outgoing, '', 'value output');
   }
 
+  const companions = bar.previousElementSibling;
+  if (companions.dataset.variant !== variant) {
+    const groups = variant === 'all' ? ['global', 'china'] :
+      variant === 'allSeed' ? ['global', 'chinaSeed'] : [variant];
+    companions.dataset.variant = variant;
+    companions.replaceChildren(...groups.map(group => {
+      const image = doc.createElement('img');
+      image.alt = '';
+      image.draggable = false;
+      image.onerror = () => { image.hidden = true; };
+      image.src = companionArt[group];
+      return image;
+    }));
+  }
   bar.hidden = false;
   const {tps, firstReplyMs, firstTokenMs, cache, sessionTokens, context, contextTokens, input, output} = data;
   const firstGroup = bar.querySelector('.first');
@@ -299,6 +314,7 @@ function pulseDetails(root) {
   dot.setAttribute('aria-expanded', 'false');
 
   let history = new PulseHistory();
+  let hover = true;
   let active, events, leaveTimer, version, requested;
   const resize = new ResizeObserver(position);
 
@@ -381,9 +397,17 @@ function pulseDetails(root) {
     resize.observe(panel);
   }
 
-  for (const button of bar.querySelectorAll('[data-metric]')) {
+  const metrics = bar.querySelectorAll('[data-metric]');
+  for (const button of metrics) {
     button.setAttribute('aria-label', pulseMetrics[button.dataset.metric][0] + '趋势');
-    button.addEventListener('click', () => active === button ? close() : open(button));
+    button.addEventListener('pointerenter', event => {
+      if (hover && event.pointerType === 'mouse') open(button);
+    });
+    button.addEventListener('click', event => {
+      // Keep keyboard and touch activation available in either mode.
+      if (active === button && (!hover || event.pointerType !== 'mouse')) close();
+      else open(button);
+    });
   }
   // Keep the editor's selection intact when clicking the meter.
   for (const element of [bar, panel]) {
@@ -399,10 +423,14 @@ function pulseDetails(root) {
   panel.addEventListener('focusout', event => {
     if (active === dot && !root.contains(event.relatedTarget)) close();
   });
-  for (const element of [dot, panel]) {
-    element.addEventListener('pointerenter', () => clearTimeout(leaveTimer));
-    element.addEventListener('pointerleave', () => {
-      if (active === dot) leaveTimer = setTimeout(close, 250);
+  panel.addEventListener('pointerenter', () => clearTimeout(leaveTimer));
+  for (const element of [dot, panel, ...metrics]) {
+    element.addEventListener('pointerleave', event => {
+      if (!active || (element !== active && element !== panel)) return;
+      if (active === dot || (hover && event.pointerType === 'mouse')) {
+        clearTimeout(leaveTimer);
+        leaveTimer = setTimeout(close, 250);
+      }
     });
   }
   upgrade.addEventListener('click', event => {
@@ -419,7 +447,10 @@ function pulseDetails(root) {
       version = requested = undefined;
       dot.hidden = true;
     },
-    update(data, next) {
+    update(data, next, trigger) {
+      const nextHover = trigger !== 'click';
+      if (hover !== nextHover && active !== dot) close();
+      hover = nextHover;
       history.record(data);
       version = next;
       dot.hidden = !version;

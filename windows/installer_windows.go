@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/color"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +13,10 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/image/draw"
+	"golang.org/x/image/webp"
+	bundle "pawpeek"
 )
 
 // Win32 WNDCLASSW and MSG use native pointer alignment.
@@ -79,21 +86,45 @@ const (
 	systemID       = 104
 	lightID        = 105
 	darkID         = 106
-	themeKey       = `Software\PawPeek`
+	hoverID        = 107
+	clickID        = 108
+	classicID      = 109
+	globalID       = 110
+	chinaID        = 111
+	allID          = 112
+	doujieID       = 113
+	seedID         = 114
+	pickerID       = 115
+	doneID         = 116
+	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
 	exitTimer      = 2
 )
 
+var companionGroups = [...]struct{ key, title string }{
+	{"classic", "经典组 · 5 人"}, {"global", "海外组 · 4 人"},
+	{"china", "国模组 · 7 人"}, {"all", "全员 · 11 人"},
+}
+
 type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
+	picker                                                     uintptr
+	groupButtons                                               [len(companionGroups)]uintptr
+	mainControls, pickerControls                               []uintptr
+	picking                                                    bool
+	previewSize                                                image.Point
+	previews                                                   map[string]*image.RGBA
 	home, shortcut, client, selected, message                  string
 	installed, running                                         bool
 	enabled                                                    atomic.Bool
 	theme                                                      uint32
+	companionGroup, doubaoStyle                                uint32
 	darkBrush                                                  uintptr
 	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
-	themeChanged                                               chan struct{}
+	companions                                                 atomic.Value // resolved artwork key for the pipe
+	popupTrigger                                               atomic.Uint32
+	settingsChanged                                            chan struct{}
 	dispatch                                                   chan func()
 	updates                                                    atomic.Pointer[updateStatus]
 	checking, manualUpdate                                     bool
@@ -126,6 +157,13 @@ func readSetting(key, name string, fallback uint32) uint32 {
 	return value
 }
 
+func writeSetting(name string, value uint32) bool {
+	code, _, _ := shSetValue.Call(syscall.HKEY_CURRENT_USER,
+		uintptr(unsafe.Pointer(wide(settingsKey))), uintptr(unsafe.Pointer(wide(name))),
+		syscall.REG_DWORD, uintptr(unsafe.Pointer(&value)), unsafe.Sizeof(value))
+	return code == 0
+}
+
 func (t *installer) applyTheme() {
 	appearance := "light"
 	var dark int32
@@ -133,7 +171,8 @@ func (t *installer) applyTheme() {
 		`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, "AppsUseLightTheme", 1) == 0) {
 		appearance, dark = "dark", 1
 	}
-	if t.appearance.Load() != appearance {
+	changed := t.appearance.Load() != appearance
+	if changed {
 		t.appearance.Store(appearance)
 		if dwmSetAttribute.Find() == nil {
 			// DWMWA_USE_IMMERSIVE_DARK_MODE used attribute 19 on older Windows 10.
@@ -141,11 +180,108 @@ func (t *installer) applyTheme() {
 				dwmSetAttribute.Call(t.window, 19, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
 			}
 		}
-		if t.running {
-			select {
-			case t.themeChanged <- struct{}{}:
-			default:
-			}
+	}
+	t.refreshSettings(changed)
+}
+
+func (t *installer) companionKey(group uint32) string {
+	art := companionGroups[group].key
+	if group >= chinaID-classicID && t.doubaoStyle == seedID-doujieID {
+		art += "Seed"
+	}
+	return art
+}
+
+func (t *installer) applyCompanions() {
+	art := t.companionKey(t.companionGroup)
+	changed := t.companions.Load() != art
+	t.companions.Store(art)
+	title := companionGroups[t.companionGroup].title
+	if t.companionGroup >= chinaID-classicID {
+		title += " · " + [...]string{"豆姐", "Seed 娘"}[t.doubaoStyle]
+	}
+	setText(t.picker, title+"    预览与选择…")
+	for i, group := range companionGroups {
+		mark := "○  "
+		if uint32(i) == t.companionGroup {
+			mark = "●  "
+		}
+		setText(t.groupButtons[i], mark+group.title)
+	}
+	t.refreshSettings(changed)
+}
+
+func companionPreviews(size image.Point) (map[string]*image.RGBA, error) {
+	sources := make(map[string]image.Image)
+	for name, data := range bundle.CompanionArt {
+		img, err := webp.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		sources[name] = img
+	}
+	for _, suffix := range []string{"", "Seed"} {
+		left, right := sources["global"], sources["china"+suffix]
+		offset := image.Pt(left.Bounds().Dx(), 0)
+		joined := image.NewRGBA(right.Bounds().Add(offset).Union(left.Bounds()))
+		draw.Draw(joined, left.Bounds(), left, image.Point{}, draw.Src)
+		draw.Draw(joined, right.Bounds().Add(offset), right, image.Point{}, draw.Src)
+		sources["all"+suffix] = joined
+	}
+	previews := make(map[string]*image.RGBA)
+	for name, img := range sources {
+		src := img.Bounds()
+		if name == "classic" {
+			src.Min.Y, src.Max.Y = 58, 298 // Strip the original artwork's transparent padding.
+		}
+		width := min(size.X, size.Y*src.Dx()/src.Dy())
+		thumb := image.NewRGBA(image.Rect(0, 0, width, width*src.Dy()/src.Dx()))
+		draw.CatmullRom.Scale(thumb, thumb.Bounds(), img, src, draw.Src, nil)
+		previews[name] = thumb
+	}
+	return previews, nil
+}
+
+func (t *installer) showPicker(open bool) {
+	if t.picking == open {
+		return
+	}
+	if open && t.previews == nil {
+		var err error
+		t.previews, err = companionPreviews(t.previewSize)
+		if err != nil {
+			showMessage(t.window, "无法读取 AI 娘预览图，请重新安装 PawPeek。")
+			return
+		}
+	}
+	t.picking = open
+	hide, show := t.mainControls, t.pickerControls
+	focus := t.groupButtons[t.companionGroup]
+	if !open {
+		hide, show = show, hide
+		focus = t.picker
+	}
+	visibility := user.NewProc("ShowWindow")
+	for _, handle := range hide {
+		visibility.Call(handle, 0)
+	}
+	for _, handle := range show {
+		if handle != t.remove && handle != t.choose {
+			visibility.Call(handle, 5)
+		}
+	}
+	if !open {
+		t.render()
+	}
+	user.NewProc("SetFocus").Call(focus)
+	t.refreshSettings(false)
+}
+
+func (t *installer) refreshSettings(changed bool) {
+	if changed && t.running {
+		select {
+		case t.settingsChanged <- struct{}{}:
+		default:
 		}
 	}
 	user.NewProc("RedrawWindow").Call(t.window, 0, 0, 0x85) // invalidate and erase all children
@@ -163,10 +299,19 @@ func runInstaller(home string, launch bool) error {
 	if err != nil {
 		return err
 	}
-	t := &installer{home: home, shortcut: path, dispatch: make(chan func(), 8), themeChanged: make(chan struct{}, 1)}
-	t.theme = readSetting(themeKey, "Theme", 0)
+	t := &installer{home: home, shortcut: path, dispatch: make(chan func(), 8), settingsChanged: make(chan struct{}, 1)}
+	t.theme = readSetting(settingsKey, "Theme", 0)
 	if t.theme > darkID-systemID {
 		t.theme = 0
+	}
+	if readSetting(settingsKey, "PopupTrigger", 0) == clickID-hoverID {
+		t.popupTrigger.Store(clickID - hoverID)
+	}
+	if group := readSetting(settingsKey, "CompanionGroup", 0); group <= allID-classicID {
+		t.companionGroup = group
+	}
+	if style := readSetting(settingsKey, "DoubaoStyle", 0); style <= seedID-doujieID {
+		t.doubaoStyle = style
 	}
 	t.darkBrush, _, _ = gdi.NewProc("CreateSolidBrush").Call(darkBackground)
 	if t.darkBrush == 0 {
@@ -181,18 +326,26 @@ func runInstaller(home string, launch bool) error {
 		return errors.New("无法注册安装窗口。")
 	}
 
-	dpi, _, _ := user.NewProc("GetDpiForSystem").Call()
-	scale := func(n int) uintptr { return uintptr((n*int(dpi) + 48) / 96) }
 	const style = 0x00ca0000 // caption, system menu, minimize
-	var rect struct{ left, top, right, bottom int32 }
-	rect.right, rect.bottom = int32(scale(484)), int32(scale(356))
-	user.NewProc("AdjustWindowRect").Call(uintptr(unsafe.Pointer(&rect)), style, 0)
-	width, height := uintptr(rect.right-rect.left), uintptr(rect.bottom-rect.top)
-	screenW, _, _ := user.NewProc("GetSystemMetrics").Call(0)
-	screenH, _, _ := user.NewProc("GetSystemMetrics").Call(1)
+	const clientW, clientH = 484, 444
+	var frame, area struct{ left, top, right, bottom int32 }
+	user.NewProc("AdjustWindowRect").Call(uintptr(unsafe.Pointer(&frame)), style, 0)
+	if ok, _, _ := user.NewProc("SystemParametersInfoW").Call(0x30, 0, uintptr(unsafe.Pointer(&area)), 0); ok == 0 { // SPI_GETWORKAREA
+		w, _, _ := user.NewProc("GetSystemMetrics").Call(0)
+		h, _, _ := user.NewProc("GetSystemMetrics").Call(1)
+		area.right, area.bottom = int32(w), int32(h)
+	}
+	// Keep the action buttons above the taskbar on small high-DPI displays.
+	dpi, _, _ := user.NewProc("GetDpiForSystem").Call()
+	availableW := uintptr(area.right - area.left - (frame.right - frame.left))
+	availableH := uintptr(area.bottom - area.top - (frame.bottom - frame.top))
+	dpi = min(dpi, availableW*96/clientW, availableH*96/clientH)
+	scale := func(n int) uintptr { return uintptr((n*int(dpi) + 48) / 96) }
+	width, height := scale(clientW)+uintptr(frame.right-frame.left), scale(clientH)+uintptr(frame.bottom-frame.top)
+	x, y := uintptr(area.left)+(availableW-scale(clientW))/2, uintptr(area.top)+(availableH-scale(clientH))/2
 	create := user.NewProc("CreateWindowExW")
 	t.window, _, _ = create.Call(0, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(wide("PawPeek"))),
-		style, (screenW-width)/2, (screenH-height)/2, width, height, 0, 0, instance, 0)
+		style, x, y, width, height, 0, 0, instance, 0)
 	if t.window == 0 {
 		return errors.New("无法创建安装窗口。")
 	}
@@ -208,13 +361,18 @@ func runInstaller(home string, launch bool) error {
 	}
 	defer user.NewProc("DestroyWindow").Call(t.window)
 	failed := false
+	controls := &t.mainControls
 	add := func(kind, label string, flags, id, face uintptr, x, y, w, h int) uintptr {
+		if controls == &t.mainControls {
+			flags |= 0x10000000 // WS_VISIBLE
+		}
 		handle, _, _ := create.Call(0, uintptr(unsafe.Pointer(wide(kind))), uintptr(unsafe.Pointer(wide(label))),
-			0x50000000|flags, scale(x), scale(y), scale(w), scale(h), t.window, id, instance, 0)
+			0x40000000|flags, scale(x), scale(y), scale(w), scale(h), t.window, id, instance, 0)
 		if handle == 0 {
 			failed = true
 		}
 		user.NewProc("SendMessageW").Call(handle, 0x30, face, 0) // WM_SETFONT
+		*controls = append(*controls, handle)
 		return handle
 	}
 	const button = 0x1000b // WS_TABSTOP | BS_OWNERDRAW
@@ -233,14 +391,31 @@ func runInstaller(home string, launch bool) error {
 	add("BUTTON", "跟随系统", button, systemID, body, 120, 176, 124, 32)
 	add("BUTTON", "浅色", button, lightID, body, 252, 176, 100, 32)
 	add("BUTTON", "深色", button, darkID, body, 360, 176, 100, 32)
-	t.status = add("STATIC", "", 0, 0, bold, 24, 230, 436, 23)
-	t.hint = add("STATIC", "", 0, 0, body, 24, 257, 436, 38)
-	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 296, 134, 38)
-	t.action = add("BUTTON", "", button, actionID, bold, 300, 296, 160, 38)
+	add("STATIC", "数据弹窗", 0, 0, bold, 24, 226, 80, 22)
+	add("BUTTON", "悬浮显示", button, hoverID, body, 120, 220, 166, 32)
+	add("BUTTON", "点击显示", button, clickID, body, 294, 220, 166, 32)
+	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 270, 80, 22)
+	t.picker = add("BUTTON", "", button, pickerID, body, 120, 264, 340, 32)
+	t.status = add("STATIC", "", 0, 0, bold, 24, 318, 436, 23)
+	t.hint = add("STATIC", "", 0, 0, body, 24, 345, 436, 38)
+	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 384, 134, 38)
+	t.action = add("BUTTON", "", button, actionID, bold, 300, 384, 160, 38)
+
+	controls = &t.pickerControls
+	add("STATIC", "AI 娘选择", 0, 0, title, 24, 18, 240, 34)
+	add("BUTTON", "完成", button, doneID, body, 352, 20, 108, 32)
+	t.previewSize = image.Pt(int(scale(288)), int(scale(54)))
+	for i := range companionGroups {
+		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 66+76*i, 436, 68)
+	}
+	add("STATIC", "豆包形象", 0, 0, bold, 24, 392, 80, 22)
+	add("BUTTON", "豆姐", button, doujieID, body, 120, 386, 166, 32)
+	add("BUTTON", "Seed 娘", button, seedID, body, 294, 386, 166, 32)
 	if failed {
 		return errors.New("无法创建安装控件。")
 	}
 	t.applyTheme()
+	t.applyCompanions()
 	t.load()
 	if launch && t.installed && t.client != "" {
 		t.start()
@@ -259,6 +434,10 @@ func runInstaller(home string, launch bool) error {
 		}
 		if result == 0 {
 			return nil
+		}
+		if msg.message == 0x100 && msg.wparam == 13 && (t.picking || msg.window == t.picker) { // Enter
+			user.NewProc("SendMessageW").Call(msg.window, 0xf5, 0, 0) // BM_CLICK
+			continue
 		}
 		if handled, _, _ := user.NewProc("IsDialogMessageW").Call(t.window, uintptr(unsafe.Pointer(&msg))); handled == 0 {
 			user.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg)))
@@ -284,6 +463,9 @@ func (t *installer) load() {
 }
 
 func (t *installer) render() {
+	if t.picking {
+		return
+	}
 	path := t.client
 	if path == "" {
 		path = "未找到客户端，请手动选择"
@@ -335,6 +517,7 @@ func (t *installer) render() {
 }
 
 func (t *installer) show() {
+	t.showPicker(false)
 	user.NewProc("ShowWindow").Call(t.window, 9)
 	user.NewProc("SetForegroundWindow").Call(t.window)
 }
@@ -424,21 +607,56 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		case systemID, lightID, darkID:
 			theme := uint32(wparam&0xffff) - systemID
 			if theme != t.theme {
-				code, _, _ := shSetValue.Call(syscall.HKEY_CURRENT_USER,
-					uintptr(unsafe.Pointer(wide(themeKey))), uintptr(unsafe.Pointer(wide("Theme"))),
-					syscall.REG_DWORD, uintptr(unsafe.Pointer(&theme)), unsafe.Sizeof(theme))
+				saved := writeSetting("Theme", theme)
 				t.theme = theme
 				t.applyTheme()
-				if code != 0 {
+				if !saved {
 					showMessage(window, "无法保存主题设置，仅本次生效。")
+				}
+			}
+		case hoverID, clickID:
+			trigger := uint32(wparam&0xffff) - hoverID
+			if trigger != t.popupTrigger.Load() {
+				saved := writeSetting("PopupTrigger", trigger)
+				t.popupTrigger.Store(trigger)
+				t.refreshSettings(true)
+				if !saved {
+					showMessage(window, "无法保存数据弹窗设置，仅本次生效。")
+				}
+			}
+		case pickerID, doneID:
+			t.showPicker(wparam&0xffff == pickerID)
+		case classicID, globalID, chinaID, allID:
+			group := uint32(wparam&0xffff) - classicID
+			if group != t.companionGroup {
+				saved := writeSetting("CompanionGroup", group)
+				t.companionGroup = group
+				t.applyCompanions()
+				if !saved {
+					showMessage(window, "无法保存伙伴组合设置，仅本次生效。")
+				}
+			}
+		case doujieID, seedID:
+			style := uint32(wparam&0xffff) - doujieID
+			if style != t.doubaoStyle {
+				saved := writeSetting("DoubaoStyle", style)
+				t.doubaoStyle = style
+				t.applyCompanions()
+				if !saved {
+					showMessage(window, "无法保存豆包形象设置，仅本次生效。")
 				}
 			}
 		case updateID:
 			t.checkUpdates(true)
 		case 2: // IDCANCEL
+			if t.picking {
+				t.showPicker(false)
+				break
+			}
 			user.NewProc("PostMessageW").Call(window, 0x10, 0, 0)
 		}
 	case 0x10: // WM_CLOSE
+		t.showPicker(false)
 		if t.running || t.manualUpdate {
 			user.NewProc("ShowWindow").Call(window, 0)
 		} else {
@@ -488,7 +706,7 @@ func (t *installer) drawButton(item uintptr) {
 		bg, fg = 0x443c38, 0xf6f2ef
 	}
 	switch button.id {
-	case actionID, systemID + t.theme:
+	case actionID, systemID + t.theme, hoverID + t.popupTrigger.Load(), classicID + t.companionGroup, doujieID + t.doubaoStyle:
 		bg, fg = 0xd14f6b, 0xffffff
 	case uninstallID:
 		bg, fg = 0xededff, 0x3030bb
@@ -523,10 +741,32 @@ func (t *installer) drawButton(item uintptr) {
 	gdi.NewProc("SelectObject").Call(dc, font)
 	var text [128]uint16
 	n, _, _ := user.NewProc("GetWindowTextW").Call(button.window, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
-	user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&text[0])), n, uintptr(unsafe.Pointer(r)), 0x25)
+	label := *r
+	if button.id >= classicID && button.id <= allID {
+		label.right = r.right * 122 / 436
+		if thumb := t.previews[t.companionKey(button.id-classicID)]; thumb != nil {
+			drawPreview(dc, bg, thumb, int(r.right+label.right)/2, int(r.bottom)/2)
+		}
+	}
+	user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&text[0])), n, uintptr(unsafe.Pointer(&label)), 0x25)
 	if button.state&0x10 != 0 && button.state&0x200 == 0 { // ODS_FOCUS
 		user.NewProc("DrawFocusRect").Call(dc, uintptr(unsafe.Pointer(r)))
 	}
+}
+
+func drawPreview(dc, bg uintptr, thumb *image.RGBA, cx, cy int) {
+	frame := image.NewRGBA(thumb.Bounds())
+	background := image.NewUniform(color.RGBA{R: byte(bg), G: byte(bg >> 8), B: byte(bg >> 16), A: 255})
+	draw.Draw(frame, frame.Bounds(), background, image.Point{}, draw.Src)
+	draw.Draw(frame, frame.Bounds(), thumb, image.Point{}, draw.Over)
+	// GDI takes a top-down 32-bit BGR bitmap with a BITMAPINFOHEADER.
+	for i := 0; i < len(frame.Pix); i += 4 {
+		frame.Pix[i], frame.Pix[i+2] = frame.Pix[i+2], frame.Pix[i]
+	}
+	w, h := frame.Bounds().Dx(), frame.Bounds().Dy()
+	header := [10]int32{40, int32(w), -int32(h), 1 | 32<<16}
+	gdi.NewProc("SetDIBitsToDevice").Call(dc, uintptr(cx-w/2), uintptr(cy-h/2), uintptr(w), uintptr(h),
+		0, 0, 0, uintptr(h), uintptr(unsafe.Pointer(&frame.Pix[0])), uintptr(unsafe.Pointer(&header)), 0)
 }
 
 func (t *installer) start() {

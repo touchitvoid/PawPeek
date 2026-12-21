@@ -23,6 +23,42 @@ enum PawPeekTheme: String, CaseIterable {
     }
 }
 
+enum PopupTrigger: String {
+    case hover, click
+}
+
+enum DoubaoStyle: String {
+    case doujie, seed
+
+    var title: String { self == .seed ? "Seed 娘" : "豆姐" }
+}
+
+enum CompanionGroup: String, CaseIterable {
+    case classic, global, china, all
+
+    var label: (title: String, count: Int) {
+        switch self {
+        case .classic: return ("经典组", 5)
+        case .global: return ("海外组", 4)
+        case .china: return ("国模组", 7)
+        case .all: return ("全员", 11)
+        }
+    }
+
+    var includesDoubao: Bool { self == .china || self == .all }
+
+    func variant(_ style: DoubaoStyle) -> String {
+        rawValue + (includesDoubao && style == .seed ? "Seed" : "")
+    }
+}
+
+let companionFiles = [
+    "classic": "Companions.webp",
+    "global": "CompanionsGlobal.webp",
+    "china": "CompanionsChina.webp",
+    "chinaSeed": "CompanionsChinaSeed.webp"
+]
+
 private func updateLoginItem(_ enabled: Bool) throws {
     let service = SMAppService.mainApp
     let status = service.status
@@ -31,6 +67,24 @@ private func updateLoginItem(_ enabled: Bool) throws {
 }
 
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
+    @Published var companionGroup = CompanionGroup(rawValue: UserDefaults.standard.string(forKey: "companionGroup") ?? "") ?? .classic {
+        didSet {
+            UserDefaults.standard.set(companionGroup.rawValue, forKey: "companionGroup")
+            refresh()
+        }
+    }
+    @Published var doubaoStyle = DoubaoStyle(rawValue: UserDefaults.standard.string(forKey: "doubaoStyle") ?? "") ?? .doujie {
+        didSet {
+            UserDefaults.standard.set(doubaoStyle.rawValue, forKey: "doubaoStyle")
+            refresh()
+        }
+    }
+    @Published var popupTrigger = PopupTrigger(rawValue: UserDefaults.standard.string(forKey: "popupTrigger") ?? "") ?? .hover {
+        didSet {
+            UserDefaults.standard.set(popupTrigger.rawValue, forKey: "popupTrigger")
+            refresh()
+        }
+    }
     @Published var theme = PawPeekTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system {
         didSet {
             UserDefaults.standard.set(theme.rawValue, forKey: "theme")
@@ -135,7 +189,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @MainActor private func showWindow() {
         detect()
         if window == nil {
-            guard let art = Bundle.main.url(forResource: "Companions", withExtension: "webp").flatMap({ NSImage(contentsOf: $0) }),
+            let art = companionFiles.compactMapValues { file in
+                Bundle.main.url(forResource: file, withExtension: nil).flatMap { NSImage(contentsOf: $0) }
+            }
+            guard art.count == companionFiles.count,
                   let icon = Bundle.main.url(forResource: "PawPeek", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) else {
                 let alert = NSAlert()
                 alert.messageText = "缺少 PawPeek 图标或插画，请重新安装。"
@@ -333,7 +390,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     private func startClient(replacing existing: NSRunningApplication?) {
         guard installed, bridge == nil, !busy else { return }
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path),
-              Bundle.main.url(forResource: "Companions", withExtension: "webp") != nil,
+              companionFiles.values.allSatisfy({ Bundle.main.url(forResource: $0, withExtension: nil) != nil }),
               Bundle.main.url(forResource: "Pixel", withExtension: "js") != nil,
               Bundle.main.url(forResource: "Sparkline", withExtension: "js") != nil,
               Bundle.main.url(forResource: "InlineLayout", withExtension: "js") != nil else {
@@ -448,8 +505,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         // Codex can override its own appearance independently of the system.
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
         let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
+        let trigger = popupTrigger
+        let companions = companionGroup.variant(doubaoStyle)
         worker.async {
-            let result = try? bridge.refresh(status: status, theme: theme)
+            let result = try? bridge.refresh(status: status, theme: theme, trigger: trigger, companions: companions)
             let message: String
             if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"
@@ -464,7 +523,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 if result?.changed == true { self.fastUntil = now + 3 }
                 self.retryDelay = result == nil ? min(8, max(1, self.retryDelay * 2)) : 0
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
-                let delay = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
+                let interval = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
+                let delay = trigger == self.popupTrigger && companions == self.companionGroup.variant(self.doubaoStyle) ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
                     owner?.refresh()
                 }
@@ -493,7 +553,7 @@ if CommandLine.arguments.contains("--self-check") {
           bundle.url(forResource: "Sparkline", withExtension: "js") != nil,
           let meter = try? String(contentsOf: dir.appendingPathComponent("Pixel.js"), encoding: .utf8),
           meter.contains("companionArt"),
-          NSImage(contentsOf: dir.appendingPathComponent("Companions.webp")) != nil,
+          companionFiles.values.allSatisfy({ NSImage(contentsOf: dir.appendingPathComponent($0)) != nil }),
           bundle.url(forResource: "PawPeek", withExtension: "icns") != nil
     else { exit(1) }
     if let repo = bundle.object(forInfoDictionaryKey: "PulseRepository") as? String, !repo.isEmpty {

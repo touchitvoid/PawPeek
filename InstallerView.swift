@@ -4,12 +4,19 @@ struct InstallerView: View {
     @ObservedObject var controller: Controller
     @ObservedObject var updates: UpdateChecker
     let icon: NSImage
-    let companions: NSImage
+    let companions: [String: NSImage]
+    @State private var showingCompanions = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var green: Color { scheme == .dark ? Color(red: 0.42, green: 0.87, blue: 0.65) : Color(red: 0.08, green: 0.47, blue: 0.28) }
     private let violet = Color(red: 0.42, green: 0.31, blue: 0.82)
     private var accent: Color { scheme == .dark ? Color(red: 0.73, green: 0.65, blue: 1) : violet }
+
+    private var selectionTitle: String {
+        let group = controller.companionGroup
+        let style = group.includesDoubao ? " · " + controller.doubaoStyle.title : ""
+        return "\(group.label.title) · \(group.label.count) 人" + style
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,9 +53,8 @@ struct InstallerView: View {
             }
 
             VStack(spacing: -2) {
-                Image(nsImage: companions)
-                    .resizable().frame(width: 258, height: 86).frame(height: 58).clipped()
-                    .zIndex(1)
+                CompanionPreview(group: controller.companionGroup, style: controller.doubaoStyle, companions: companions, maxWidth: 412)
+                    .frame(height: 58, alignment: .bottom).zIndex(1)
                 HStack(spacing: 0) {
                     Image(systemName: "waveform.path.ecg").foregroundStyle(accent)
                     Text(" 46.8 ").bold() + Text("TPS").foregroundColor(.secondary)
@@ -69,17 +75,47 @@ struct InstallerView: View {
             .help("示例数据，实际用量会显示在 Codex 输入框上方")
             .padding(.top, 16).padding(.bottom, 14)
 
-            HStack {
-                Label("主题", systemImage: "circle.lefthalf.filled")
-                    .font(.system(size: 13, weight: .medium))
+            HStack(spacing: 8) {
+                Image(systemName: "circle.lefthalf.filled").frame(width: 16)
+                Text("主题").font(.system(size: 13, weight: .medium))
                 Spacer()
                 Picker("主题", selection: $controller.theme) {
                     ForEach(PawPeekTheme.allCases, id: \.self) { theme in
                         Text(theme.title).tag(theme)
                     }
                 }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 252)
+                .labelsHidden().pickerStyle(.segmented)
                 .disabled(controller.busy)
+            }
+            .padding(.bottom, 10)
+
+            HStack(spacing: 8) {
+                Image(systemName: "cursorarrow").frame(width: 16)
+                Text("数据弹窗").font(.system(size: 13, weight: .medium))
+                Spacer()
+                Picker("数据弹窗", selection: $controller.popupTrigger) {
+                    Text("悬浮显示").tag(PopupTrigger.hover)
+                    Text("点击显示").tag(PopupTrigger.click)
+                }
+                .labelsHidden().pickerStyle(.segmented)
+                .disabled(controller.busy)
+            }
+            .padding(.bottom, 10)
+
+            HStack(spacing: 8) {
+                Image(systemName: "person.3").frame(width: 16)
+                Text("AI 娘选择").font(.system(size: 13, weight: .medium))
+                Spacer()
+                Button { showingCompanions = true } label: {
+                    HStack(spacing: 12) {
+                        Text(selectionTitle).foregroundStyle(.secondary)
+                        Text("预览与选择…").foregroundStyle(accent)
+                    }
+                }
+                .disabled(controller.busy)
+                .sheet(isPresented: $showingCompanions) {
+                    CompanionChooser(controller: controller, companions: companions, accent: accent)
+                }
             }
             .padding(.bottom, 18)
 
@@ -122,6 +158,90 @@ struct InstallerView: View {
         .frame(width: 484)
         .background(LinearGradient(colors: [violet.opacity(0.055), .clear], startPoint: .top, endPoint: .bottom))
         .background(.background)
+    }
+}
+
+private struct CompanionPreview: View {
+    let group: CompanionGroup
+    let style: DoubaoStyle
+    let companions: [String: NSImage]
+    let maxWidth: CGFloat
+
+    var body: some View {
+        if group == .classic, let art = companions["classic"] {
+            Image(nsImage: art)
+                .resizable().frame(width: 258, height: 86).frame(height: 58).clipped()
+        } else {
+            let groups: [CompanionGroup] = group == .all ? [.global, .china] : [group]
+            let images = groups.compactMap { companions[$0.variant(style)] }
+            let ratio = images.reduce(CGFloat.zero) { $0 + $1.size.width / $1.size.height }
+            let height = min(58, maxWidth / ratio)
+            HStack(alignment: .bottom, spacing: 0) {
+                ForEach(images, id: \.self) { image in
+                    Image(nsImage: image).resizable()
+                        .frame(width: height * image.size.width / image.size.height, height: height)
+                }
+            }
+        }
+    }
+}
+
+private struct CompanionChooser: View {
+    @ObservedObject var controller: Controller
+    let companions: [String: NSImage]
+    let accent: Color
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("AI 娘选择").font(.system(size: 18, weight: .semibold))
+                Spacer()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.bottom, 5)
+
+            ForEach(CompanionGroup.allCases, id: \.self) { group in
+                let selected = group == controller.companionGroup
+                Button { controller.companionGroup = group } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 16)).foregroundStyle(selected ? accent : Color.secondary.opacity(0.5))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.label.title).font(.system(size: 14, weight: .semibold))
+                            Text("\(group.label.count) 人").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(width: 44, alignment: .leading)
+                        CompanionPreview(group: group, style: controller.doubaoStyle, companions: companions, maxWidth: 306)
+                            .frame(maxWidth: .infinity).accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 14).frame(height: 76)
+                    .background(selected ? accent.opacity(0.1) : Color(nsColor: .controlBackgroundColor), in: InstallerFocus.shape)
+                    .overlay(InstallerFocus.shape.stroke(selected ? accent : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 1))
+                }
+                .buttonStyle(.plain)
+                .modifier(InstallerFocus(color: accent))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("豆包形象").font(.system(size: 13, weight: .medium))
+                    Text("用于国模组和全员").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("豆包形象", selection: $controller.doubaoStyle) {
+                    Text(DoubaoStyle.doujie.title).tag(DoubaoStyle.doujie)
+                    Text(DoubaoStyle.seed.title).tag(DoubaoStyle.seed)
+                }
+                .labelsHidden().pickerStyle(.segmented)
+            }
+            .padding(.top, 5)
+        }
+        .padding(20).frame(width: 460)
+        .background(.background)
+        .onExitCommand { dismiss() }
     }
 }
 

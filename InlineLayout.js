@@ -103,9 +103,9 @@ function attachPulse(render) {
             syncFocus();
         }
         if (pending !== null) {
-            render(shadow, pending.data);
+            render(shadow, pending.data, pending.variant);
             details ??= pulseDetails(shadow);
-            details.update(pending.data, pending.version);
+            details.update(pending.data, pending.version, pending.trigger);
             rendered = pending.signature;
             pending = null;
         }
@@ -143,7 +143,7 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system") {
+        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic") {
             if (disposed) return;
             if (data == null || !current) return clear();
             if (host.dataset.theme !== theme) host.dataset.theme = theme;
@@ -155,8 +155,8 @@ function attachPulse(render) {
             }
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
-                version?.current, version?.latest, version?.busy, theme]);
-            pending = signature === rendered ? null : {data, version, signature};
+                version?.current, version?.latest, version?.busy, theme, trigger, variant]);
+            pending = signature === rendered ? null : {data, version, trigger, variant, signature};
             sync(current);
             const upgrade = details?.takeUpgrade();
             if (upgrade) rendered = null;
@@ -196,12 +196,12 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme) {
+        refresh(expected, data, version, theme, trigger, variant) {
             const current = pulseThread();
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme);
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");
@@ -213,7 +213,8 @@ function installPulse() {
             const edge = card?.getBoundingClientRect().top;
             const timer = host?.parentElement.querySelector('[data-above-composer-portal] [role="timer"]');
             const pill = timer?.closest(".border") || timer;
-            const mounted = !!(bar?.height && bar.width && companions?.naturalWidth && !host.closest(composerSurface) &&
+            const mounted = !!(bar?.height && bar.width && art?.height && !host.closest(composerSurface) &&
+                [...companions.children].every(image => image.naturalWidth) &&
                 art.bottom >= bar.top && art.bottom <= bar.top + 6 && bar.bottom < edge &&
                 (!pill || !pulseVisible(pill) || pill.getBoundingClientRect().bottom < art.top));
             return {key: current, mounted, upgrade};

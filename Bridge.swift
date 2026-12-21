@@ -43,8 +43,13 @@ final class Bridge {
         let code = try ["InlineLayout.js", "Sparkline.js", "Pixel.js"].map {
             try String(contentsOf: resources.appendingPathComponent($0), encoding: .utf8)
         }.joined(separator: "\n")
-        let art = try Data(contentsOf: resources.appendingPathComponent("Companions.webp")).base64EncodedString()
-        let script = "(() => {\n" + code + "\nconst companionArt = 'data:image/webp;base64,\(art)';\ninstallPulse(); return !!globalThis.pawPeek; })()"
+        let art = try companionFiles.mapValues { file in
+            "data:image/webp;base64," + (try Data(contentsOf: resources.appendingPathComponent(file))).base64EncodedString()
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let images = String(decoding: try encoder.encode(art), as: UTF8.self)
+        let script = "(() => {\n" + code + "\nconst companionArt = \(images);\ninstallPulse(); return !!globalThis.pawPeek; })()"
         self.script = script
         return script
     }
@@ -82,7 +87,7 @@ final class Bridge {
         script = nil
     }
 
-    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, upgrade: inout String?, changed: inout Bool, retry: Bool = true) throws -> Bool {
+    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String, upgrade: inout String?, changed: inout Bool, retry: Bool = true) throws -> Bool {
         let now = Date()
         if !page.key.isEmpty && now >= page.nextLookup {
             page.source = Session.find(key: page.key, home: home)
@@ -94,7 +99,7 @@ final class Bridge {
         let key = String(decoding: try encoder.encode(page.key), as: UTF8.self)
         let data = String(decoding: try encoder.encode(usage), as: UTF8.self)
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)')"
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)')"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
         }
@@ -110,13 +115,13 @@ final class Bridge {
             page.source = nil
             page.nextLookup = .distantPast
             // Resolve the new thread immediately, bounded even during rapid navigation.
-            if retry && !current.isEmpty { return try update(page, status: status, theme: theme, upgrade: &upgrade, changed: &changed, retry: false) }
+            if retry && !current.isEmpty { return try update(page, status: status, theme: theme, trigger: trigger, companions: companions, upgrade: &upgrade, changed: &changed, retry: false) }
             return false
         }
         return mounted
     }
 
-    func refresh(status: UpdateStatus?, theme: PawPeekTheme) throws -> (count: Int, upgrade: String?, changed: Bool) {
+    func refresh(status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String) throws -> (count: Int, upgrade: String?, changed: Bool) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
@@ -132,7 +137,7 @@ final class Bridge {
             do {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
-                if try update(page, status: status, theme: theme, upgrade: &upgrade, changed: &changed) { count += 1 }
+                if try update(page, status: status, theme: theme, trigger: trigger, companions: companions, upgrade: &upgrade, changed: &changed) { count += 1 }
                 retries[id] = nil
             } catch {
                 // Navigations invalidate the isolated world. Rebind only the affected window.
