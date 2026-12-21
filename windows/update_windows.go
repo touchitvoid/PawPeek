@@ -12,9 +12,11 @@ import (
 )
 
 type updateStatus struct {
-	Current string `json:"current"`
-	Latest  string `json:"latest"`
-	Busy    bool   `json:"busy"`
+	Current    string `json:"current"`
+	Latest     string `json:"latest"`
+	Busy       bool   `json:"busy"`
+	Downloaded *int64 `json:"downloaded,omitempty"`
+	Total      int64  `json:"total,omitempty"`
 }
 
 type downloadedUpdate struct {
@@ -59,7 +61,17 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 	if choice != 6 {
 		return nil, nil
 	}
-	t.post(func() { setText(t.update, "下载中…") })
+	report := func(received int64) {
+		t.post(func() {
+			t.updates.Store(&updateStatus{Current: version, Latest: release.Tag, Busy: true, Downloaded: &received, Total: next.Size})
+			setText(t.update, fmt.Sprintf("正在下载 %d%%", received*100/next.Size))
+			if received == 0 {
+				t.layoutUpdate(true)
+				t.show()
+			}
+		})
+	}
+	report(0)
 	body, err := fetchRelease(baseURL + name)
 	if err != nil {
 		return nil, err
@@ -77,7 +89,7 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 	if err != nil {
 		return nil, err
 	}
-	path, err := next.save(body, dir)
+	path, err := next.save(&downloadReader{Reader: body, total: next.Size, report: report}, dir)
 	if err != nil {
 		os.Remove(dir)
 		return nil, err

@@ -216,6 +216,17 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       .updating header { white-space:normal; overflow-wrap:anywhere; }
       .updating .scope { grid-column:1; }
       .updating .upgrade { grid-area:1/2/3/3; }
+      .card progress { grid-column:1/-1; width:100%; height:6px; margin:3px 0; appearance:none;
+        border:0; border-radius:6px; overflow:hidden; color:var(--paw-upgrade, #7054ca); }
+      .card progress::-webkit-progress-bar { background:color-mix(in srgb, currentColor 16%, transparent); }
+      .card progress::-webkit-progress-value { background:currentColor; border-radius:6px; }
+      .card progress:indeterminate::-webkit-progress-bar { background:linear-gradient(currentColor 0 0) center / 33% 100% no-repeat,
+        color-mix(in srgb, currentColor 16%, transparent); animation:download 1s ease-in-out infinite alternate; }
+      @keyframes download { from { background-position:left; } to { background-position:right; } }
+      @media (prefers-reduced-motion:reduce) { .card progress:indeterminate::-webkit-progress-bar { animation:none; } }
+      .card:has(progress:not([hidden])) .scope { grid-area:1/2; color:var(--paw-upgrade, #7054ca); font-size:12px; font-weight:600; }
+      .card .download-info { grid-column:1/-1; display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 5px; }
+      .download-info span:last-child { margin-left:auto; }
       .card .upgrade { border-radius:7px; padding:6px 9px; background:var(--paw-upgrade, #7054ca); color:var(--paw-upgrade-text, white); font-size:11px; font-weight:600; }
       .card .upgrade:focus-visible { outline-offset:2px; }
       .card .upgrade:disabled { opacity:.55; cursor:default; }
@@ -460,6 +471,11 @@ function pulseDetails(root) {
   card.append(svg);
   const placeholder = add(card, 'small', 'placeholder');
   const note = add(card, 'small', 'scope');
+  const progress = add(card, 'progress');
+  progress.setAttribute('aria-label', '下载进度');
+  const info = add(card, 'small', 'download-info');
+  const release = add(info, 'span');
+  const downloadSize = add(info, 'span');
   const upgrade = add(card, 'button', 'upgrade');
   upgrade.title = '确认后下载并校验，再选择何时重启更新';
   const dot = add(bar, 'button', 'notify');
@@ -495,13 +511,31 @@ function pulseDetails(root) {
 
   function paint() {
     const update = active === dot;
-    upgrade.hidden = !update;
+    const downloading = update && version.busy && Number.isFinite(version.downloaded) && version.downloaded >= 0;
+    upgrade.hidden = !update || downloading;
+    progress.hidden = info.hidden = !downloading;
     panel.classList.toggle('updating', update);
     card.classList.toggle('regular', active.classList.contains('regular'));
     title.style.color = active.style.getPropertyValue('--paw-label');
     if (update) {
-      title.textContent = '新版 ' + version.latest;
-      note.textContent = '当前 v' + version.current;
+      title.textContent = downloading ? '正在下载' : '新版 ' + version.latest;
+      if (!downloading) {
+        note.textContent = '当前 v' + version.current;
+      } else {
+        const { downloaded, total } = version;
+        const bytes = n => n < 1000 ? n + ' B' : n < 1e6 ? Math.floor(n / 1000) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
+        const known = Number.isFinite(total) && total > 0;
+        release.textContent = version.latest;
+        downloadSize.textContent = bytes(downloaded) + (known ? ' / ' + bytes(total) : '');
+        if (known) {
+          progress.max = total;
+          progress.value = Math.min(downloaded, total);
+          note.textContent = Math.floor(progress.value * 100 / total) + '%';
+        } else {
+          progress.removeAttribute('value');
+          note.textContent = '';
+        }
+      }
       upgrade.disabled = !!(version.busy || requested);
       upgrade.textContent = upgrade.disabled ? '处理中…' : '立即升级';
     } else {
@@ -610,6 +644,11 @@ function pulseDetails(root) {
       history = new PulseHistory();
       version = requested = undefined;
       dot.hidden = true;
+    },
+    progress(next) {
+      if (version?.downloaded === next.downloaded && version?.total === next.total) return;
+      version = next;
+      if (active === dot) paint();
     },
     update(data, next, trigger) {
       const nextHover = trigger !== 'click';

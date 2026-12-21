@@ -199,6 +199,8 @@ function attachPulse(render) {
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
                 version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles]);
+            // Download ticks only affect the update popover, not the meter or its history.
+            if (signature === rendered && version?.busy && !hideBar) details?.progress(version);
             pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, signature};
             sync(current);
             const upgrade = details?.takeUpgrade();

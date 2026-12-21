@@ -31,7 +31,43 @@ struct InstallerView: View {
                     Text("趴趴喵 · Codex 用量栏").foregroundStyle(.secondary)
                 }
                 Spacer()
-                if updates.available {
+                if let download = updates.download {
+                    VStack(spacing: 5) {
+                        HStack {
+                            Text("正在下载")
+                            Spacer()
+                            if let percent = download.percent {
+                                Text("\(percent)%").foregroundStyle(accent)
+                            }
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        // The system progress indicator loses its tint in an inactive window.
+                        GeometryReader { bar in
+                            Capsule().fill(accent.opacity(0.16))
+                            if let percent = download.percent {
+                                Capsule().fill(accent).frame(width: bar.size.width * CGFloat(percent) / 100)
+                            } else {
+                                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { frame in
+                                    let phase = reduceMotion ? 0.5 : (1 - cos(frame.date.timeIntervalSinceReferenceDate * 4)) / 2
+                                    Capsule().fill(accent).frame(width: bar.size.width / 3)
+                                        .offset(x: bar.size.width * 2 / 3 * phase)
+                                }
+                            }
+                        }
+                        .frame(height: 6)
+                        .accessibilityRepresentation {
+                            ProgressView("下载进度", value: download.percent.map(Double.init), total: 100)
+                        }
+                        HStack(spacing: 4) {
+                            if let latest = updates.status?.latest { Text(latest) }
+                            Spacer(minLength: 0)
+                            let bytes = download.downloaded.formatted(.byteCount(style: .file, spellsOutZero: false))
+                            Text(bytes + (download.total.map { " / " + $0.formatted(.byteCount(style: .file)) } ?? ""))
+                        }
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .monospacedDigit().frame(width: 174)
+                } else if updates.available {
                     Button(action: updates.checkNow) {
                         HStack(spacing: 7) {
                             let arrow = Image(systemName: "arrow.triangle.2.circlepath").accessibilityHidden(true)

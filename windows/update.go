@@ -138,6 +138,24 @@ func verifyManifest(publicKey, tag string, target *asset, manifest, signature []
 	return nil
 }
 
+// Only downloads report progress. Rechecking the staged file also uses save.
+type downloadReader struct {
+	io.Reader
+	received, total int64
+	lastReport      time.Time
+	report          func(int64)
+}
+
+func (r *downloadReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.received += int64(n)
+	if n > 0 && r.received <= r.total && (r.received == r.total || time.Since(r.lastReport) >= 100*time.Millisecond) {
+		r.lastReport = time.Now()
+		r.report(r.received)
+	}
+	return n, err
+}
+
 func (f *asset) save(body io.Reader, dir string) (string, error) {
 	path := filepath.Join(dir, f.Name)
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

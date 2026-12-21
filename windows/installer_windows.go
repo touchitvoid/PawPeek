@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -145,6 +146,7 @@ var companionOrder = map[string][]int{
 
 type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
+	layoutUpdate                                               func(bool)
 	picker, barToggle, fieldsButton, fieldSummary              uintptr
 	scalePicker                                                uintptr
 	groupButtons                                               [len(companionGroups)]uintptr
@@ -492,8 +494,8 @@ func runInstaller(home string, launch bool) error {
 			uintptr(unsafe.Pointer(wide("Microsoft YaHei UI"))))
 		return h
 	}
-	title, body, bold := font(24, 700), font(14, 400), font(15, 600)
-	for _, f := range []uintptr{title, body, bold} {
+	title, body, bold, caption := font(24, 700), font(14, 400), font(15, 600), font(12, 400)
+	for _, f := range []uintptr{title, body, bold, caption} {
 		defer gdi.NewProc("DeleteObject").Call(f)
 	}
 	defer user.NewProc("DestroyWindow").Call(t.window)
@@ -517,9 +519,17 @@ func runInstaller(home string, launch bool) error {
 	bigIcon, _, _ := user.NewProc("LoadImageW").Call(instance, 1, 1, scale(56), scale(56), 0)
 	defer user.NewProc("DestroyIcon").Call(bigIcon)
 	user.NewProc("SendMessageW").Call(logo, 0x170, bigIcon, 0) // STM_SETICON
-	add("STATIC", "PawPeek", 0, 0, title, 94, 18, 236, 34)
+	add("STATIC", "PawPeek", 0, 0, title, 94, 18, 220, 34)
 	add("STATIC", "趴趴喵 · Codex 用量栏   v"+version, 0, 0, body, 95, 53, 220, 22)
 	t.update = add("BUTTON", "检查更新", button, updateID, body, 352, 32, 108, 32)
+	t.layoutUpdate = func(downloading bool) {
+		x, y, w, h, face := 352, 32, 108, 32, body
+		if downloading {
+			x, y, w, h, face = 318, 18, 142, 58, caption
+		}
+		user.NewProc("SendMessageW").Call(t.update, 0x30, face, 0) // WM_SETFONT
+		user.NewProc("MoveWindow").Call(t.update, scale(x), scale(y), scale(w), scale(h), 1)
+	}
 	add("STATIC", "", 0x10, 0, body, 24, 94, 436, 2)
 	add("STATIC", "Codex 客户端", 0, 0, bold, 24, 112, 300, 22)
 	t.path = add("STATIC", "", 0x8080, 0, body, 24, 138, 310, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
@@ -995,7 +1005,9 @@ func (t *installer) drawButton(item uintptr) {
 			bg, fg = 0x322d51, 0xbebaff
 		}
 	}
-	if button.state&4 != 0 { // ODS_DISABLED
+	update := t.updates.Load()
+	downloading := button.id == updateID && update != nil && update.Downloaded != nil && update.Total > 0
+	if button.state&4 != 0 && !downloading { // ODS_DISABLED
 		bg, fg = 0xefefef, 0x777777
 		if dark {
 			bg, fg = 0x37322f, 0xaaa39f
@@ -1013,13 +1025,47 @@ func (t *installer) drawButton(item uintptr) {
 	gdi.NewProc("SetTextColor").Call(dc, fg)
 	gdi.NewProc("SetBkMode").Call(dc, 1)
 	r := &button.rect
-	if dark {
-		user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(r)), t.darkBrush)
+	if dark || downloading {
+		brush := t.darkBrush
+		if !dark {
+			brush, _, _ = user.NewProc("GetSysColorBrush").Call(5)
+		}
+		user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(r)), brush)
+	}
+	font, _, _ := user.NewProc("SendMessageW").Call(button.window, 0x31, 0, 0)
+	gdi.NewProc("SelectObject").Call(dc, font)
+	if downloading {
+		track, fill := uintptr(0xeee7e5), uintptr(0xd14f6b)
+		if dark {
+			track, fill = 0x675b56, 0xffacb8
+		}
+		w, h := uintptr(r.right), uintptr(r.bottom)
+		thickness := max(2, h/9)
+		y := (h - thickness) / 2
+		gdi.NewProc("SetDCBrushColor").Call(dc, track)
+		gdi.NewProc("RoundRect").Call(dc, 0, y, w, y+thickness, thickness, thickness)
+		if filled := uintptr(*update.Downloaded * int64(w) / update.Total); filled > 0 {
+			gdi.NewProc("SetDCBrushColor").Call(dc, fill)
+			gdi.NewProc("RoundRect").Call(dc, 0, y, filled, y+thickness, thickness, thickness)
+		}
+		label := *r
+		draw := func(text string, align uintptr) {
+			user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x8024|align) // DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER
+		}
+		label.bottom = int32(y)
+		draw("正在下载", 0)
+		gdi.NewProc("SetTextColor").Call(dc, fill)
+		draw(fmt.Sprintf("%d%%", *update.Downloaded*100/update.Total), 2)
+		gdi.NewProc("SetTextColor").Call(dc, fg)
+		label.top, label.bottom = int32(y+thickness), r.bottom
+		label.right = r.right * 2 / 5
+		draw(update.Latest, 0)
+		label.left, label.right = label.right, r.right
+		draw(fmt.Sprintf("%.1f / %.1f MB", float64(*update.Downloaded)/1e6, float64(update.Total)/1e6), 2)
+		return
 	}
 	radius := uintptr(r.bottom / 2)
 	gdi.NewProc("RoundRect").Call(dc, 0, 0, uintptr(r.right), uintptr(r.bottom), radius, radius)
-	font, _, _ := user.NewProc("SendMessageW").Call(button.window, 0x31, 0, 0)
-	gdi.NewProc("SelectObject").Call(dc, font)
 	var text [128]uint16
 	n, _, _ := user.NewProc("GetWindowTextW").Call(button.window, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
 	label := *r
@@ -1174,6 +1220,15 @@ func (t *installer) checkUpdates(manual bool) {
 	go func() {
 		pending, err := t.checkForUpdates(manual)
 		t.post(func() {
+			if update := t.updates.Load(); update != nil && update.Downloaded != nil {
+				t.updates.Store(&updateStatus{Current: version, Latest: update.Latest, Busy: true})
+				t.layoutUpdate(false)
+				if err != nil {
+					setText(t.update, "下载失败")
+				} else {
+					setText(t.update, "重启并更新")
+				}
+			}
 			if pending != nil {
 				t.pending = pending
 				t.askUpdate()

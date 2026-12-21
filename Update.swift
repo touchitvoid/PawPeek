@@ -6,12 +6,31 @@ struct UpdateStatus: Encodable {
     let current: String
     let latest: String
     let busy: Bool
+    let downloaded: UInt64?
+    let total: UInt64?
+}
+
+struct UpdateDownload {
+    let downloaded: UInt64
+    let total: UInt64?
+
+    init(downloaded: UInt64 = 0, total: UInt64? = nil) {
+        self.downloaded = downloaded
+        self.total = total.flatMap { $0 > 0 && $0 >= downloaded && $0 <= Int64.max ? $0 : nil }
+    }
+
+    var percent: Int? {
+        guard let total else { return nil }
+        return Int(Double(downloaded) * 100 / Double(total))
+    }
 }
 
 @MainActor final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUserDriver {
     @Published private(set) var title = "检查更新"
     @Published private(set) var busy = false
     @Published private(set) var checkingSince: Date?
+    @Published private(set) var download: UpdateDownload?
+    private var received: UInt64 = 0
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let available = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
     private weak var controller: Controller?
@@ -27,7 +46,8 @@ struct UpdateStatus: Encodable {
     }
 
     var status: UpdateStatus? {
-        latest.map { UpdateStatus(current: version, latest: "v" + $0, busy: busy) }
+        latest.map { UpdateStatus(current: version, latest: "v" + $0, busy: busy,
+                                  downloaded: download?.downloaded, total: download?.total) }
     }
 
     func start() {
@@ -68,6 +88,7 @@ struct UpdateStatus: Encodable {
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor check: SPUUpdateCheck, error: Error?) {
+        download = nil
         busy = false
         checkingSince = nil
         title = latest.map { "下载新版 v\($0)…" } ?? "检查更新"
@@ -110,6 +131,7 @@ struct UpdateStatus: Encodable {
     }
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        download = nil
         let failure = error as NSError
         let feedError = failure.domain == SUSparkleErrorDomain &&
             (failure.code == SUError.appcastError.rawValue ||
@@ -125,13 +147,35 @@ struct UpdateStatus: Encodable {
         }
     }
 
-    func showDownloadInitiated(cancellation: @escaping () -> Void) { title = "正在下载更新…" }
-    func showDownloadDidReceiveExpectedContentLength(_ length: UInt64) {}
-    func showDownloadDidReceiveData(ofLength length: UInt64) {}
-    func showDownloadDidStartExtractingUpdate() { title = "正在验证更新…" }
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        received = 0
+        download = UpdateDownload()
+        controller?.refresh()
+    }
+
+    func showDownloadDidReceiveExpectedContentLength(_ length: UInt64) {
+        guard download != nil else { return }
+        // Sparkle may revise the expected length after data has already arrived.
+        download = UpdateDownload(downloaded: received, total: length)
+    }
+
+    func showDownloadDidReceiveData(ofLength length: UInt64) {
+        guard let current = download, length > 0 else { return }
+        received += length
+        let next = UpdateDownload(downloaded: received, total: current.total)
+        // Avoid redrawing the entire settings window for every network chunk.
+        let bytesChanged = next.total == nil && (current.downloaded == 0 || received - current.downloaded >= 16 * 1024)
+        if next.percent != current.percent || bytesChanged { download = next }
+    }
+
+    func showDownloadDidStartExtractingUpdate() {
+        download = nil
+        title = "正在验证更新…"
+    }
     func showExtractionReceivedProgress(_ progress: Double) {}
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        download = nil
         pending = reply
         offerInstall()
     }
@@ -192,6 +236,7 @@ struct UpdateStatus: Encodable {
     }
 
     func dismissUpdateInstallation() {
+        download = nil
         pending = nil
         afterExit = false
         checkingSince = nil

@@ -622,7 +622,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         if relaunch.resume && installed && clients.isEmpty { startClient(replacing: nil) }
     }
 
-    private func refresh() {
+    func refresh() {
         guard installed, enabled, !refreshing, let bridge else { return }
         refreshTimer?.invalidate()
         refreshing = true
@@ -652,7 +652,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 if result?.changed == true { self.fastUntil = now + 3 }
                 self.retryDelay = result == nil ? min(8, max(1, self.retryDelay * 2)) : 0
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
-                let interval = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
+                let downloading = self.updates.download != nil && !fields.isEmpty
+                let interval = max(self.retryDelay, downloading || (active && now < self.fastUntil) ? 0.5 : (active ? 2 : 5))
                 let current = trigger == self.popupTrigger && companions == self.companionSelection
                     && scale == self.companionScale
                     && fields == self.meter.visible && styles == self.meter.visibleStyles
