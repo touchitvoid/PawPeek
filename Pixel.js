@@ -293,7 +293,7 @@ function pulseDetails(root) {
   const placeholder = add(card, 'small', 'placeholder');
   const note = add(card, 'small', 'scope');
   const upgrade = add(card, 'button', 'upgrade');
-  upgrade.title = '确认后下载并校验，需手动安装';
+  upgrade.title = '确认后下载并校验，再选择何时重启更新';
   const dot = add(bar, 'button', 'notify');
   dot.hidden = true;
   dot.setAttribute('aria-expanded', 'false');

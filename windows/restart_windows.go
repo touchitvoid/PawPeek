@@ -14,9 +14,56 @@ import (
 	"unsafe"
 )
 
+const updateFiles = `
+# Scanners may briefly lock either file even after the old process exits.
+function RetryFileAccess([scriptblock]$operation) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            & $operation
+            return
+        } catch {
+            $code = $_.Exception.GetBaseException().HResult -band 65535
+            if ($code -notin 5,32,33,1175,1224 -or $timer.ElapsedMilliseconds -ge 5000) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+function CheckPackage($path) {
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha -or
+        (Get-Content -LiteralPath $path -Stream Zone.Identifier -Raw) -notmatch '(?m)^ZoneId=3\r?$') {
+        throw '更新文件或下载来源标记已改变。'
+    }
+}
+function InstallPackage {
+    RetryFileAccess {
+        if ([IO.File]::Exists($backup) -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $original) {
+            throw '原程序已被替换，更新已取消。'
+        }
+        CheckPackage $next
+        [IO.File]::Replace($next, $target, $backup)
+    }
+}
+function RestorePackage {
+    RetryFileAccess {
+        if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne $original) {
+            throw '原程序备份校验失败。'
+        }
+        if ([IO.File]::Exists($target)) {
+            if (!$replaced -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sha) {
+                throw '目标文件已改变。'
+            }
+            [IO.File]::Replace($backup, $target, $next)
+        } else {
+            [IO.File]::Move($backup, $target)
+        }
+    }
+}
+`
+
 // Run a fixed command from the system directory. File names never become
 // PowerShell code. EOF before permission cancels the handoff.
-const replaceAndRestart = `
+const replaceAndRestart = updateFiles + `
 $ErrorActionPreference = 'Stop'
 $target = $env:PAWPEEK_EXE
 $next = $env:PAWPEEK_NEXT
@@ -24,12 +71,7 @@ $sha = $env:PAWPEEK_SHA
 $backup = $next + '.previous'
 $replaced = $false
 $commit = $false
-function CheckPackage($path) {
-    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha -or
-        (Get-Content -LiteralPath $path -Stream Zone.Identifier) -notcontains 'ZoneId=3') {
-        throw '更新文件或下载来源标记已改变。'
-    }
-}
+
 try {
     if ([Console]::In.ReadLine() -ne 'prepare') { return }
     Add-Type -AssemblyName System.Windows.Forms
@@ -38,20 +80,16 @@ try {
     if ($parent.MainModule.FileName -ne $target) { throw '无法确认原程序。' }
     Remove-Item Env:PAWPEEK_EXE,Env:PAWPEEK_NEXT,Env:PAWPEEK_SHA,Env:PAWPEEK_PID
     $original = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
-    CheckPackage $next
+    RetryFileAccess { CheckPackage $next }
     [Console]::Out.WriteLine('READY')
     [Console]::Out.Flush()
     $mode = [Console]::In.ReadLine()
     if ($mode -notin 'restart','reconnect') { return }
     $commit = $true
     if (!$parent.WaitForExit(30000)) { throw '原程序仍在运行，更新已取消。' }
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $original) {
-        throw '原程序已被替换，更新已取消。'
-    }
-    CheckPackage $next
-    [IO.File]::Replace($next, $target, $backup)
+    InstallPackage
     $replaced = $true
-    CheckPackage $target
+    RetryFileAccess { CheckPackage $target }
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $target
     $info.UseShellExecute = $true
@@ -65,14 +103,7 @@ try {
     if ($commit) {
         try {
             if ($replaced -or (![IO.File]::Exists($target) -and [IO.File]::Exists($backup))) {
-                if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne $original) {
-                    throw '原程序备份校验失败。'
-                }
-                if ([IO.File]::Exists($target)) {
-                    [IO.File]::Replace($backup, $target, $next)
-                } else {
-                    [IO.File]::Move($backup, $target)
-                }
+                RestorePackage
                 $reason += ' 已恢复旧版。'
             }
         } catch {

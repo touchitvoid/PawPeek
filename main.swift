@@ -68,6 +68,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     private var refreshing = false
     @Published private var enabled = true
     private var lastRetry = Date.distantPast
+    private var relaunch: (version: String, resume: Bool)?
 
     private var clients: [NSRunningApplication] {
         NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
@@ -103,14 +104,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(didLaunch(_:)), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         center.addObserver(self, selector: #selector(didTerminate(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
-        let updated = CommandLine.arguments.contains("--after-update")
+        // Sparkle relaunches the bundle without forwarding PawPeek's old updater arguments.
+        let handoff = UserDefaults.standard.dictionary(forKey: "updateRelaunch")
+        UserDefaults.standard.removeObject(forKey: "updateRelaunch")
+        let legacy = CommandLine.arguments.contains("--after-update")
+        let updated = legacy || handoff?["version"] as? String == updates.version
+        let resume = legacy ? CommandLine.arguments.contains("--resume-client") : handoff?["resume"] as? Bool == true
         if updated && installed {
             do { try updateLoginItem(true) }
             catch { message = "更新后未能恢复登录项，请在系统设置中检查 PawPeek。" }
         }
         updates.start()
         if !login { showWindow() }
-        if updated && installed && CommandLine.arguments.contains("--resume-client") && clients.isEmpty {
+        if updated && installed && resume && clients.isEmpty {
             startClient(replacing: nil)
         }
     }
@@ -162,11 +168,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard bridge == nil && !busy else {
+        guard bridge == nil && (!busy || relaunch != nil) else {
             window?.close()
             return .terminateCancel
         }
         return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let relaunch {
+            UserDefaults.standard.set(["version": relaunch.version, "resume": relaunch.resume], forKey: "updateRelaunch")
+        }
     }
 
     func performAction() {
@@ -353,35 +365,31 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         if !installed && window?.isVisible != true { NSApp.terminate(nil) }
     }
 
-    @MainActor func install(_ update: DownloadedUpdate, clientPID: pid_t?) async throws {
-        guard !busy, attachedPID == nil || attachedPID == clientPID else { throw UpdateError.client }
+    @MainActor func prepareForUpdate(version: String, clientPID: pid_t?) async -> Bool {
+        guard !busy, attachedPID == nil || attachedPID == clientPID else { return false }
         busy = true
-        defer { busy = false }
-        let staged = try await Task.detached { try update.prepare() }.value
+        defer { if relaunch == nil { busy = false } }
         var resume = false
-        do {
-            if let pid = attachedPID {
-                // Only the child that owned the pipes at confirmation may be asked to quit.
-                guard installed, pid == clientPID, let app = clients.first(where: { $0.processIdentifier == pid }),
-                      app.terminate() else { throw UpdateError.client }
-                let deadline = ContinuousClock.now + .seconds(60)
-                while attachedPID != nil {
-                    guard ContinuousClock.now < deadline else { throw UpdateError.client }
-                    try await Task.sleep(for: .milliseconds(200))
-                }
-                resume = !clients.contains { $0.processIdentifier != pid }
+        if let pid = attachedPID {
+            // Only the child that owned the pipes at confirmation may be asked to quit.
+            guard installed, let app = clients.first(where: { $0.processIdentifier == pid }),
+                  app.terminate() else { return false }
+            let deadline = ContinuousClock.now + .seconds(60)
+            while attachedPID != nil {
+                guard ContinuousClock.now < deadline else { return false }
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
             }
-            try await Task.detached { [resume] in try staged.handoff(resume: resume) }.value
-        } catch {
-            staged.discard()
-            if resume && clients.isEmpty {
-                busy = false
-                startClient(replacing: nil)
-            }
-            throw error
+            resume = !clients.contains { $0.processIdentifier != pid }
         }
+        relaunch = (version, resume)
+        return true
+    }
+
+    @MainActor func cancelUpdateRelaunch() {
+        guard let relaunch else { return }
+        self.relaunch = nil
         busy = false
-        NSApp.terminate(nil)
+        if relaunch.resume && installed && clients.isEmpty { startClient(replacing: nil) }
     }
 
     private func refresh() {
@@ -416,10 +424,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 }
 
-if CommandLine.arguments.dropFirst().first == "--finish-update" {
-    StagedUpdate.finish()
-}
-
 // Packaging checks must not launch the client, register login items or contact GitHub.
 if CommandLine.arguments.contains("--self-check") {
     let bundle = Bundle.main
@@ -433,6 +437,14 @@ if CommandLine.arguments.contains("--self-check") {
           NSImage(contentsOf: dir.appendingPathComponent("Companions.webp")) != nil,
           bundle.url(forResource: "PawPeek", withExtension: "icns") != nil
     else { exit(1) }
+    if let repo = bundle.object(forInfoDictionaryKey: "PulseRepository") as? String, !repo.isEmpty {
+        guard bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String == "https://github.com/\(repo)/releases/latest/download/appcast.xml",
+              let key = bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+              Data(base64Encoded: key)?.count == 32,
+              ["SURequireSignedFeed", "SURequireFeedBundleIdentifier", "SUVerifyUpdateBeforeExtraction"].allSatisfy({
+                  bundle.object(forInfoDictionaryKey: $0) as? Bool == true
+              }) else { exit(1) }
+    }
     print("PawPeek resources OK")
     exit(0)
 }

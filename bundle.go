@@ -18,6 +18,9 @@ var meter string
 //go:embed Companions.webp
 var companions []byte
 
+//go:embed SPARKLE_PUBLIC_KEY
+var UpdatePublicKey string
+
 func Script() string {
 	return "(() => {\n" + layout + "\n" + sparkline + "\n" + meter +
 		"\nconst companionArt = 'data:image/webp;base64," + base64.StdEncoding.EncodeToString(companions) +

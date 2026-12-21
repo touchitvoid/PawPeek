@@ -7,15 +7,41 @@ repo=${UPDATE_REPOSITORY-$(cat UPDATE_REPOSITORY 2>/dev/null || true)}
 [[ $name =~ '^[A-Za-z][A-Za-z0-9-]*$' && $version =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || { echo "Invalid APP_NAME or VERSION" >&2; exit 1; }
 if [[ -n $repo ]]; then
     [[ $repo =~ '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$' ]] || { echo "Invalid UPDATE_REPOSITORY" >&2; exit 1; }
+    publicKey=$(<SPARKLE_PUBLIC_KEY)
+    [[ $publicKey =~ '^[A-Za-z0-9+/]{43}=$' ]] || { echo "Invalid SPARKLE_PUBLIC_KEY" >&2; exit 1; }
 fi
 
-mkdir -p build
+mkdir -p build/.sparkle
+zmodload zsh/system
+touch build/.sparkle/build.lock
+zsystem flock build/.sparkle/build.lock
 work=$(mktemp -d "$PWD/build/app.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+sparkleVersion=2.11.0
+sdk="$PWD/build/.sparkle/$sparkleVersion"
+archiveHash=34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e
+binaryHash=d83cfc0bf8c162862081d1ebd876ce619a81bd91f78ae384f4c08173f12e66e2
+if [[ -L $sdk || ! -f $sdk/LICENSE || ! -x $sdk/Sparkle.framework/Sparkle ]] ||
+    ! echo "$binaryHash  $sdk/Sparkle.framework/Sparkle" | shasum -a 256 -c -s ||
+    ! codesign --verify --deep --strict "$sdk/Sparkle.framework"; then
+    curl -fLsS --retry 3 "https://github.com/sparkle-project/Sparkle/releases/download/$sparkleVersion/Sparkle-$sparkleVersion.tar.xz" -o "$work/SDK.tar.xz"
+    echo "$archiveHash  $work/SDK.tar.xz" | shasum -a 256 -c
+    mkdir "$work/sdk"
+    tar -xf "$work/SDK.tar.xz" -C "$work/sdk" ./LICENSE ./Sparkle.framework ./bin/sign_update ./bin/generate_keys
+    if [[ -e $sdk || -L $sdk ]]; then mv "$sdk" "$work/old-sdk"; fi
+    mv "$work/sdk" "$sdk"
+fi
+
 app="$work/$name.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+framework="$app/Contents/Frameworks/Sparkle.framework"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp InlineLayout.js Sparkline.js Pixel.js Companions.webp "assets/$name.icns" "$app/Contents/Resources/"
-swiftc -target arm64-apple-macos13.0 -O Usage.swift Client.swift Bridge.swift Update.swift UpdateInstaller.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
+cp "$sdk/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+ditto "$sdk/Sparkle.framework" "$framework"
+chmod -R a+rX "$framework" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+swiftc -target arm64-apple-macos13.0 -O -warnings-as-errors -F "$sdk" -framework Sparkle \
+    -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+    Usage.swift Client.swift Bridge.swift Update.swift UpdateInstaller.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,13 +60,32 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>PulseRepository</key><string>$repo</string>
 </dict></plist>
 PLIST
-plutil -lint "$app/Contents/Info.plist"
+plist="$app/Contents/Info.plist"
+if [[ -n $repo ]]; then
+    plutil -insert SUFeedURL -string "https://github.com/$repo/releases/latest/download/appcast.xml" "$plist"
+    plutil -insert SUPublicEDKey -string "$publicKey" "$plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$plist"
+    plutil -insert SURequireSignedFeed -bool true "$plist"
+    plutil -insert SURequireFeedBundleIdentifier -bool true "$plist"
+    plutil -insert SUSignedFeedFailureExpirationInterval -integer 0 "$plist"
+    plutil -insert SUAllowsPackageUpdates -bool false "$plist"
+    plutil -insert SUEnableAutomaticChecks -bool false "$plist"
+    plutil -insert SUEnableSystemProfiling -bool false "$plist"
+fi
+plutil -lint "$plist"
 if [[ -n ${MAC_SIGN_IDENTITY:-} ]]; then
-    codesign --force --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" "$app"
+    sign=(codesign --force --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY")
+    helpers="$framework/Versions/B"
+    "${sign[@]}" "$helpers/XPCServices/Installer.xpc"
+    "${sign[@]}" --preserve-metadata=entitlements "$helpers/XPCServices/Downloader.xpc"
+    "${sign[@]}" "$helpers/Autoupdate"
+    "${sign[@]}" "$helpers/Updater.app"
+    "${sign[@]}" "$framework"
+    "${sign[@]}" "$app"
 else
     codesign --force --sign - "$app"
 fi
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 if [[ -e "build/$name.app" ]]; then mv "build/$name.app" "$work/old.app"; fi
 mv "$app" "build/$name.app"
 echo "$PWD/build/$name.app"

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -81,6 +83,61 @@ func fetchRelease(url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
+func fetchMetadata(url string, limit int64) ([]byte, error) {
+	body, err := fetchRelease(url)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > limit {
+		return nil, invalidRelease
+	}
+	return data, nil
+}
+
+func (f *asset) verifyRelease(baseURL, publicKey, tag string) error {
+	manifest, err := fetchMetadata(baseURL+"SHA256SUMS", 16<<10)
+	if err != nil {
+		return err
+	}
+	// Base64 signature with an optional CRLF.
+	signature, err := fetchMetadata(baseURL+"SHA256SUMS.sig", int64(base64.StdEncoding.EncodedLen(ed25519.SignatureSize)+2))
+	if err != nil {
+		return err
+	}
+	return verifyManifest(publicKey, tag, f, manifest, signature)
+}
+
+func verifyManifest(publicKey, tag string, target *asset, manifest, signature []byte) error {
+	key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(publicKey))
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return invalidRelease
+	}
+	encoded := strings.TrimSuffix(strings.TrimSuffix(string(signature), "\n"), "\r")
+	sig, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(encoded) != base64.StdEncoding.EncodedLen(ed25519.SignatureSize) || !ed25519.Verify(key, manifest, sig) {
+		return invalidRelease
+	}
+
+	lines := strings.Split(string(manifest), "\n")
+	if lines[0] != "# PawPeek "+tag || lines[len(lines)-1] != "" {
+		return invalidRelease
+	}
+	digests := make(map[string]string)
+	for _, line := range lines[1 : len(lines)-1] {
+		hash, name, ok := strings.Cut(line, "  ")
+		if !ok || name == "" || strings.ContainsAny(name, " \t\r") || digests[name] != "" || !releaseDigest.MatchString("sha256:"+hash) {
+			return invalidRelease
+		}
+		digests[name] = "sha256:" + hash
+	}
+	if target == nil || target.Digest == "" || digests[target.Name] != target.Digest {
+		return invalidRelease
+	}
+	return nil
+}
+
 func (f *asset) save(body io.Reader, dir string) (string, error) {
 	path := filepath.Join(dir, f.Name)
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -99,13 +156,11 @@ func (f *asset) save(body io.Reader, dir string) (string, error) {
 
 func getLatest(repo string) (release, error) {
 	var r release
-	body, err := fetchRelease("https://api.github.com/repos/" + repo + "/releases/latest")
+	data, err := fetchMetadata("https://api.github.com/repos/"+repo+"/releases/latest", 2<<20)
 	if err != nil {
 		return r, err
 	}
-	defer body.Close()
-	data, err := io.ReadAll(io.LimitReader(body, 2<<20))
-	if err != nil || json.Unmarshal(data, &r) != nil {
+	if json.Unmarshal(data, &r) != nil {
 		return r, invalidRelease
 	}
 	return r, nil

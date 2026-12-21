@@ -42,13 +42,17 @@ PawPeek 使用启动时传入的私有调试管道，在客户端的本地页面
 
 PawPeek 启动时和运行期间每隔 24 小时检查 GitHub 正式版。当检测到适合当前平台的新版，用量栏右上角会出现红点。悬停查看当前版本和新版本，点击「立即升级」打开确认框。也可以在管理窗口点击「检查更新」。
 
-下载后，PawPeek 会核对 GitHub 提供的 SHA-256。选择「重启并更新」后，PawPeek 会退出，在原位置替换文件并重新启动。若已接入 Codex，立即更新会请求 Codex 正常退出并在更新后重新接入，可能中断任务。也可以选择「退出 Codex 后更新」，等你自行退出后安装，此时不会重开 Codex。
+从 v0.0.6 起，macOS 版使用 [Sparkle](https://sparkle-project.org/documentation/) 验证更新清单和 DMG 的签名。Windows 版验证 `SHA256SUMS` 的 Ed25519 签名、版本号和对应架构的文件摘要，再核对 GitHub 提供的 SHA-256 和下载文件。旧版首次升级到 v0.0.6 时仍使用原更新器。更新签名不能替代 Apple 公证或 Windows Authenticode 签名，如遇系统拦截，请保留可用的旧版并核对发布来源。
+
+选择「重启并更新」后，PawPeek 会退出，在原位置替换文件并重新启动。若已接入 Codex，立即更新会请求 Codex 正常退出并在更新后重新接入，可能中断任务。也可以选择「退出 Codex 后更新」，等你自行退出后安装，此时不会重开 Codex。macOS 上选择「稍后」可再次打开安装提示，退出 PawPeek 时 Sparkle 也可能完成安装。
 
 若 Codex 未能正常退出，更新会暂停，不会强制结束进程。Windows 用户请留意系统托盘。使用 v0.0.3 或更早版本时，仍需手动替换一次。先完全退出 Codex，再退出 PawPeek（macOS 在管理窗口按 ⌘Q，Windows 关闭管理窗口），然后替换原文件。
 
 ## 从源码构建
 
-在 macOS 上安装 Xcode 命令行工具，运行 `./scripts/package-macos.sh`。Windows 版使用 Go 1.22 或更新版本和 Bash，在项目根目录运行 `bash scripts/package-windows.sh`，可在 macOS 上交叉编译。首次构建需联网取得固定版本的图标打包工具。产物位于 `dist/`。
+在 macOS 上安装 Xcode 命令行工具，运行 `./scripts/package-macos.sh`。首次构建会下载 Sparkle 2.11.0 并核对 SHA-256。Windows 版使用 Go 1.22 或更新版本和 Bash，在项目根目录运行 `bash scripts/package-windows.sh`，可在 macOS 上交叉编译。首次构建需联网取得固定版本的图标打包工具。产物位于 `dist/`。
+
+两个平台共用与 `SPARKLE_PUBLIC_KEY` 匹配的签名密钥。标签构建若配置了 GitHub Actions secret `SPARKLE_PRIVATE_KEY`，会自动签名。否则草稿中只有三个安装包。要在本机签名，先运行 `./build.sh` 准备 Sparkle 工具，再将草稿中的原始 DMG 和两个 EXE 下载到 `dist/`，运行 `SPARKLE_KEY_ACCOUNT=PawPeek ./scripts/package-macos.sh --sign-release` 使用钥匙串签名。将生成的 `appcast.xml`、`SHA256SUMS` 和 `SHA256SUMS.sig` 一同附到草稿，核对后发布并设为 Latest。修改任何产物后都要重新签名。私钥不得提交到仓库。
 
 `VERSION` 保存三段数字版本号。手动运行 GitHub Actions 的 **Build PawPeek** 可构建并检查产物。推送与 VERSION 一致的版本标签（如 `v0.0.4`）会在检查通过后生成发布草稿，核对安装包、校验值与发布说明后再发布正式版。自动构建使用当前 GitHub 仓库作为更新源。本地构建读取 `UPDATE_REPOSITORY`，设置同名环境变量可覆盖，设为空可禁用更新。
 

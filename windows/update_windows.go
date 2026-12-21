@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"unsafe"
+
+	bundle "pawpeek"
 )
 
 type updateStatus struct {
@@ -41,6 +43,11 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 		t.updates.Store(nil)
 		return nil, err
 	}
+	baseURL := "https://github.com/" + repository + "/releases/download/" + release.Tag + "/"
+	if err := next.verifyRelease(baseURL, bundle.UpdatePublicKey, release.Tag); err != nil {
+		t.updates.Store(nil)
+		return nil, err
+	}
 	t.updates.Store(&updateStatus{Current: version, Latest: release.Tag, Busy: true})
 	if !manual {
 		return nil, nil
@@ -53,7 +60,7 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 		return nil, nil
 	}
 	t.post(func() { setText(t.update, "下载中…") })
-	body, err := fetchRelease("https://github.com/" + repository + "/releases/download/" + release.Tag + "/" + name)
+	body, err := fetchRelease(baseURL + name)
 	if err != nil {
 		return nil, err
 	}
