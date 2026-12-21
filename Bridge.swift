@@ -87,9 +87,14 @@ final class Bridge {
         script = nil
     }
 
-    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String, upgrade: inout String?, changed: inout Bool, retry: Bool = true) throws -> Bool {
+    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
+                        fields: [MeterField], upgrade: inout String?,
+                        changed: inout Bool, retry: Bool = true) throws -> Bool {
         let now = Date()
-        if !page.key.isEmpty && now >= page.nextLookup {
+        if fields.isEmpty {
+            page.source = nil
+            page.nextLookup = .distantPast
+        } else if !page.key.isEmpty && now >= page.nextLookup {
             page.source = Session.find(key: page.key, home: home)
             page.nextLookup = now.addingTimeInterval(page.source == nil ? 1 : 5)
         }
@@ -99,7 +104,8 @@ final class Bridge {
         let key = String(decoding: try encoder.encode(page.key), as: UTF8.self)
         let data = String(decoding: try encoder.encode(usage), as: UTF8.self)
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)')"
+        let fieldsJSON = String(decoding: try encoder.encode(fields), as: UTF8.self)
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON))"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
         }
@@ -115,13 +121,17 @@ final class Bridge {
             page.source = nil
             page.nextLookup = .distantPast
             // Resolve the new thread immediately, bounded even during rapid navigation.
-            if retry && !current.isEmpty { return try update(page, status: status, theme: theme, trigger: trigger, companions: companions, upgrade: &upgrade, changed: &changed, retry: false) }
-            return false
+            if retry && !current.isEmpty && !fields.isEmpty {
+                return try update(page, status: status, theme: theme, trigger: trigger, companions: companions,
+                                  fields: fields, upgrade: &upgrade, changed: &changed, retry: false)
+            }
+            return fields.isEmpty && mounted
         }
         return mounted
     }
 
-    func refresh(status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String) throws -> (count: Int, upgrade: String?, changed: Bool) {
+    func refresh(status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
+                 fields: [MeterField]) throws -> (count: Int, upgrade: String?, changed: Bool) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
@@ -137,7 +147,8 @@ final class Bridge {
             do {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
-                if try update(page, status: status, theme: theme, trigger: trigger, companions: companions, upgrade: &upgrade, changed: &changed) { count += 1 }
+                if try update(page, status: status, theme: theme, trigger: trigger, companions: companions,
+                              fields: fields, upgrade: &upgrade, changed: &changed) { count += 1 }
                 retries[id] = nil
             } catch {
                 // Navigations invalidate the isolated world. Rebind only the affected window.

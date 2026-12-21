@@ -27,6 +27,45 @@ enum PopupTrigger: String {
     case hover, click
 }
 
+enum MeterField: String, CaseIterable, Encodable {
+    case tps, firstReplyMs, cache, sessionTokens, contextTokens, context, input, output
+
+    var label: (title: String, text: String, sample: String) {
+        switch self {
+        case .tps: return ("输出速度", "TPS", "46")
+        case .firstReplyMs: return ("首字延迟", "首字", "0.8s")
+        case .cache: return ("缓存命中率", "缓存", "99%")
+        case .sessionTokens: return ("累计用量", "已用", "2.4M")
+        case .contextTokens: return ("上下文用量", "上下文", "80k")
+        case .context: return ("上下文占用率", "上下文", "63%")
+        case .input: return ("输入量", "输入", "8k")
+        case .output: return ("输出量", "输出", "1k")
+        }
+    }
+}
+
+struct MeterSettings {
+    var showBar: Bool
+    var order: [MeterField]
+    var hidden: Set<MeterField>
+    var selected: [MeterField] { order.filter { !hidden.contains($0) } }
+    var visible: [MeterField] { showBar ? selected : [] }
+
+    init() {
+        let prefs = UserDefaults.standard.dictionary(forKey: "meterSettings")
+        showBar = prefs?["showBar"] as? Bool ?? true
+        let saved = (prefs?["order"] as? [String] ?? []).compactMap(MeterField.init(rawValue:))
+        var seen = Set<MeterField>()
+        order = (saved + MeterField.allCases).filter { seen.insert($0).inserted }
+        hidden = Set((prefs?["hidden"] as? [String] ?? []).compactMap(MeterField.init(rawValue:)))
+    }
+
+    func save() {
+        UserDefaults.standard.set(["showBar": showBar, "order": order.map(\.rawValue),
+                                   "hidden": hidden.map(\.rawValue)], forKey: "meterSettings")
+    }
+}
+
 enum DoubaoStyle: String {
     case doujie, seed
 
@@ -67,6 +106,12 @@ private func updateLoginItem(_ enabled: Bool) throws {
 }
 
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
+    @Published var meter = MeterSettings() {
+        didSet {
+            meter.save()
+            if oldValue.visible != meter.visible { refresh() }
+        }
+    }
     @Published var companionGroup = CompanionGroup(rawValue: UserDefaults.standard.string(forKey: "companionGroup") ?? "") ?? .classic {
         didSet {
             UserDefaults.standard.set(companionGroup.rawValue, forKey: "companionGroup")
@@ -138,7 +183,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         if installed && !loginReady { return "打开登录项设置" }
         guard clientURL != nil else { return "重新检测 Codex" }
         if !installed { return "安装到 Codex" }
-        if bridge != nil { return enabled ? "隐藏用量栏" : "显示用量栏" }
+        if bridge != nil { return enabled ? "隐藏全部" : "显示全部" }
         return running ? "重启并接入 Codex" : "打开 Codex"
     }
 
@@ -281,7 +326,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             if enabled {
                 refresh()
             } else {
-                message = "用量栏已隐藏。关闭窗口不影响 Codex。"
+                message = "AI 娘和数据栏已隐藏。关闭窗口不影响 Codex。"
                 refreshTimer?.invalidate()
                 worker.async { bridge.clear() }
             }
@@ -507,8 +552,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
         let trigger = popupTrigger
         let companions = companionGroup.variant(doubaoStyle)
+        let fields = meter.visible
         worker.async {
-            let result = try? bridge.refresh(status: status, theme: theme, trigger: trigger, companions: companions)
+            let result = try? bridge.refresh(status: status, theme: theme, trigger: trigger, companions: companions,
+                                             fields: fields)
             let message: String
             if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"
@@ -524,7 +571,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 self.retryDelay = result == nil ? min(8, max(1, self.retryDelay * 2)) : 0
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
                 let interval = max(self.retryDelay, active ? (now < self.fastUntil ? 0.5 : 2) : 5)
-                let delay = trigger == self.popupTrigger && companions == self.companionGroup.variant(self.doubaoStyle) ? interval : 0
+                let current = trigger == self.popupTrigger && companions == self.companionGroup.variant(self.doubaoStyle)
+                    && fields == self.meter.visible
+                let delay = current ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
                     owner?.refresh()
                 }

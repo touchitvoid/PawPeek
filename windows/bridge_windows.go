@@ -297,8 +297,13 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 		if b.installer.popupTrigger.Load() == clickID-hoverID {
 			trigger = "click"
 		}
-		args, err := json.Marshal([]any{page.key, page.reader.read(home, page.key), update,
-			b.installer.appearance.Load(), trigger, b.installer.companions.Load()})
+		bar := b.installer.visibleBar.Load()
+		var data any
+		if len(bar.fields) > 0 {
+			data = page.reader.read(home, page.key)
+		}
+		args, err := json.Marshal([]any{page.key, data, update,
+			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields})
 		var state struct {
 			Key     *string
 			Mounted bool
@@ -316,10 +321,11 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 				}
 			})
 		}
-		if *state.Key == page.key {
+		changed := *state.Key != page.key
+		page.key = *state.Key
+		if !changed || len(bar.fields) == 0 {
 			return state.Mounted, true
 		}
-		page.key = *state.Key
 		if page.key == "" {
 			break
 		}

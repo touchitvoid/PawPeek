@@ -1,0 +1,174 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"image"
+	"syscall"
+	"unsafe"
+)
+
+type barField struct {
+	Key            string
+	Hidden         bool `json:",omitempty"`
+	title, example string
+}
+
+var defaultFields = [...]barField{
+	{"tps", false, "输出速度", "46 TPS"}, {"firstReplyMs", false, "首字延迟", "首字 0.8s"},
+	{"cache", false, "缓存命中率", "缓存 99%"}, {"sessionTokens", false, "累计用量", "已用 2.4M"},
+	{"contextTokens", false, "上下文用量", "上下文 80k"}, {"context", false, "上下文占用率", "63%"},
+	{"input", false, "输入量", "↑ 8k"}, {"output", false, "输出量", "↓ 1k"},
+}
+
+type dataBar struct {
+	Hidden bool
+	Fields [len(defaultFields)]barField
+}
+
+func readDataBar() dataBar {
+	var buf [8192]uint16
+	size := uint32(unsafe.Sizeof(buf))
+	code, _, _ := regGetValue.Call(syscall.HKEY_CURRENT_USER,
+		uintptr(unsafe.Pointer(wide(settingsKey))), uintptr(unsafe.Pointer(wide("DataBar"))),
+		2, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))) // RRF_RT_REG_SZ
+	if code != 0 {
+		return decodeDataBar(nil)
+	}
+	return decodeDataBar([]byte(syscall.UTF16ToString(buf[:])))
+}
+
+func decodeDataBar(data []byte) dataBar {
+	bar := dataBar{Fields: defaultFields}
+	var saved dataBar
+	if json.Unmarshal(data, &saved) != nil {
+		return bar
+	}
+	bar.Hidden = saved.Hidden
+	// Keep known fields once in saved order, then append any new defaults.
+	remaining := make(map[string]barField)
+	for _, f := range defaultFields {
+		remaining[f.Key] = f
+	}
+	row := 0
+	for _, f := range append(saved.Fields[:], defaultFields[:]...) {
+		if field, ok := remaining[f.Key]; ok {
+			field.Hidden = f.Hidden
+			bar.Fields[row] = field
+			row++
+			delete(remaining, f.Key)
+		}
+	}
+	return bar
+}
+
+type barSnapshot struct {
+	fields []string
+}
+
+func (t *installer) applyDataBar(save bool) {
+	visible := make([]string, 0, len(t.bar.Fields))
+	for i, field := range t.bar.Fields {
+		if !field.Hidden {
+			visible = append(visible, field.Key)
+		}
+		setText(t.fieldRows[i], field.title)
+	}
+	setText(t.fieldsButton, fmt.Sprintf("显示字段（%d/%d）…", len(visible), len(t.bar.Fields)))
+	if t.bar.Hidden {
+		setText(t.barToggle, "已关闭")
+		visible = visible[:0]
+	} else {
+		setText(t.barToggle, "已开启")
+	}
+	if len(visible) == 0 {
+		setText(t.fieldSummary, "当前仅显示 AI 娘")
+	} else {
+		setText(t.fieldSummary, fmt.Sprintf("已选 %d 项", len(visible)))
+	}
+	t.visibleBar.Store(&barSnapshot{visible})
+	t.refreshSettings(save)
+	if save {
+		data, _ := json.Marshal(t.bar)
+		buf, _ := syscall.UTF16FromString(string(data))
+		code, _, _ := shSetValue.Call(syscall.HKEY_CURRENT_USER,
+			uintptr(unsafe.Pointer(wide(settingsKey))), uintptr(unsafe.Pointer(wide("DataBar"))),
+			syscall.REG_SZ, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2))
+		if code != 0 {
+			showMessage(t.window, "无法保存数据栏设置，仅本次生效。")
+		}
+	}
+}
+
+func (bar *dataBar) move(from, to int) {
+	fields := bar.Fields[:]
+	field := fields[from]
+	if from < to {
+		copy(fields[from:to], fields[from+1:to+1])
+	} else {
+		copy(fields[to+1:from+1], fields[to:from])
+	}
+	fields[to] = field
+}
+
+type fieldDrag struct {
+	from, to int
+	moved    bool
+}
+
+func (t *installer) dragFields(point image.Point, drop bool) {
+	drag := t.drag
+	target := -1
+	for i, bounds := range t.fieldBounds {
+		if point.In(bounds) {
+			target = i
+			break
+		}
+	}
+	if !drop {
+		if target != drag.to {
+			drag.to, drag.moved = target, true
+			t.refreshSettings(false)
+		}
+		return
+	}
+	t.drag = nil
+	user.NewProc("ReleaseCapture").Call()
+	if target >= 0 && target != drag.from {
+		t.bar.move(drag.from, target)
+		user.NewProc("SetFocus").Call(t.fieldRows[target])
+		t.applyDataBar(true)
+	} else if target == drag.from && !drag.moved {
+		user.NewProc("SendMessageW").Call(t.fieldRows[target], 0xf5, 0, 0) // BM_CLICK
+	} else {
+		t.refreshSettings(false)
+	}
+}
+
+func drawFieldMarks(dc, bg, fg, w, h uintptr, hidden bool) {
+	brush := gdi.NewProc("SetDCBrushColor")
+	rect := gdi.NewProc("RoundRect")
+	brush.Call(dc, fg)
+	for _, y := range []uintptr{h / 3, h / 2, h * 2 / 3} {
+		rect.Call(dc, w-h, y, w-h/2, y+max(2, h/16), 2, 2)
+	}
+	brush.Call(dc, 0xd14f6b)
+	if hidden || bg == 0xd14f6b {
+		brush.Call(dc, fg)
+	}
+	rect.Call(dc, h/2, h/4, h, 3*h/4, h/6, h/6)
+	if hidden {
+		inset := max(1, h/20)
+		brush.Call(dc, bg)
+		rect.Call(dc, h/2+inset, h/4+inset, h-inset, 3*h/4-inset, h/8, h/8)
+	} else {
+		mark := [4]int32{int32(h / 2), 0, int32(h), int32(h)}
+		ink := uintptr(0xffffff)
+		if bg == 0xd14f6b {
+			ink = bg
+		}
+		gdi.NewProc("SetTextColor").Call(dc, ink)
+		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide("√"))), 1, uintptr(unsafe.Pointer(&mark)), 0x25)
+		gdi.NewProc("SetTextColor").Call(dc, fg)
+	}
+}

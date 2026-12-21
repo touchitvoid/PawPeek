@@ -8,6 +8,7 @@ const pulseMetrics = {
   input: ['输入量', '最近一次请求', 'tokens', 'M8 14V2m-5 5 5-5 5 5'],
   output: ['输出量', '本轮累计', 'tokens', 'M8 2v12m-5-5 5 5 5-5']
 };
+const pulseFields = Object.keys(pulseMetrics);
 
 function pulseIcon(parent, path) {
   const doc = parent.ownerDocument;
@@ -28,7 +29,7 @@ function pulseIcon(parent, path) {
   return shape;
 }
 
-function renderPulse(shadowRoot, data, variant = 'classic') {
+function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields) {
   const doc = shadowRoot.ownerDocument;
   const valid = n => Number.isFinite(n) && n >= 0;
   const percent = n => !valid(n) ? '—' : n >= .9995 && n < 1 ? '<100%' : (n * 100).toFixed(1) + '%';
@@ -45,8 +46,8 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
   }
 
   let bar = shadowRoot.querySelector('.pulse');
-  if (!data) {
-    if (bar) bar.hidden = true;
+  if (!data && fields.length) {
+    if (bar) bar.parentElement.hidden = true;
     return;
   }
   if (!bar) {
@@ -80,7 +81,7 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
         .companions[data-variant="classic"] { width:180px; }
       }
       @container (max-width:275px) { .companions[data-variant="classic"] { width:120px; } }
-      .companions:has(img[hidden], + .pulse[hidden]) { display:none; }
+      .companions:has(img[hidden]), .unit[hidden] { display:none; }
       .pulse:not([hidden]) { display:flex; align-items:center; position:relative;
         /* Match the native working timer's leading-5, py-1.5 and border-border/80. */
         box-sizing:border-box; height:calc(var(--spacing, 4px) * 8 + 2px);
@@ -113,9 +114,9 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
         border-radius:10px; background-clip:padding-box; transition:background-color 140ms ease; }
       /* A translucent highlight keeps the new surface visible during theme changes. */
       [data-metric]:hover, [data-metric][aria-expanded=true] { background-color:var(--paw-hover, rgb(135 125 195 / 10%)); }
-      .unit.context, .unit.io { gap:0; }
       .context button, .io button { padding-inline:5px; gap:4px; }
-      .dot { width:0; display:flex; justify-content:center; pointer-events:none; }
+      .io + .io::before, .context + .context .word { display:none; }
+      .context + .context::before { content:"·"; height:auto; width:auto; transform:translateX(-50%); background:none; }
       .notify { position:absolute; z-index:2; top:-10px; right:-9px; width:22px; height:22px; border-radius:50%; }
       .notify::after { content:""; position:absolute; inset:6px; border:1px solid var(--paw-surface, white); border-radius:50%;
         background:#fa4953; box-shadow:0 1px 3px #ed243738; }
@@ -150,18 +151,33 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
       @media (max-width:227px) { .detail { padding-inline:8px; } .card strong { font-size:14px; }
         .card header .mark { display:none; } .card .upgrade { padding-inline:7px; } }
       @media (max-width:204px) { .card header { font-size:11px; } .reading .tokens { display:none; } }
-      .compact, .context .short { display:none; }
+      .compact { display:none; }
       @container (max-width:840px) { .pulse { --preferred:644px; } .suffix { display:none; } .unit { --pad:6px; } }
       @container (max-width:765px) { .unit { --pad:5px; gap:4px; } }
-      @container (max-width:715px) { .pulse { --preferred:524px; } .io { display:none; } }
-      @container (max-width:585px) { .pulse { --preferred:456px; } .context .count,.dot { display:none; } .context .short { display:inline; } }
+      @container (max-width:715px) { .pulse { --preferred:524px; } .pulse:not(.custom) .io { display:none; } }
+      @container (max-width:585px) { .pulse { --preferred:456px; }
+        .pulse:not(.custom) .count { display:none; }
+        .pulse:not(.custom) .context + .context::before { content:""; height:11px; width:1px; background:var(--paw-divider, #e3e5e9); }
+        .pulse:not(.custom) .context .word { display:inline; } }
       @container (max-width:520px) { .pulse { --preferred:404px; } .speed .mark,.full { display:none; } .compact { display:block; }
         .unit { --pad:3px; gap:3px; } }
-      @container (max-width:470px) { .pulse { --preferred:316px; } .context { display:none; } }
-      @container (max-width:370px) { .pulse { --preferred:232px; } .session { display:none; } }
-      @container (max-width:275px) { .pulse { --preferred:160px; } .cache { display:none; } }
+      @container (max-width:470px) { .pulse { --preferred:316px; } .pulse:not(.custom) .context { display:none; } }
+      @container (max-width:370px) { .pulse { --preferred:232px; } .pulse:not(.custom) .session { display:none; } }
+      @container (max-width:275px) { .pulse { --preferred:160px; } .pulse:not(.custom) .cache { display:none; } }
       @container (max-width:205px) { .unit { --pad:1px; font-size:11px; } .firstTime { min-width:0; } }
-      @container (max-width:175px) { .rate { display:none; } }
+      @container (max-width:175px) { .pulse:not(.custom) .rate { display:none; } }
+      /* In a custom order the leftmost fields have priority, regardless of metric. */
+      .pulse.custom { min-width:min(var(--preferred, 714px), var(--limit), max(var(--art, 308px), var(--fields-width))); }
+      .companions[data-variant^="all"] + .custom { --art:min(510px, 58cqi + 26px); }
+      @container (max-width:745px) { .custom .unit:nth-child(n+8) { display:none; } }
+      @container (max-width:675px) { .custom .unit:nth-child(n+7) { display:none; } }
+      @container (max-width:595px) { .custom .unit:nth-child(n+6) { display:none; } }
+      @container (max-width:520px) { .custom .unit button { padding-inline:var(--pad); gap:3px; } }
+      @container (max-width:495px) { .custom .unit:nth-child(n+5) { display:none; } }
+      @container (max-width:405px) { .custom .unit { font-size:11px; } }
+      @container (max-width:385px) { .custom .unit:nth-child(n+4) { display:none; } }
+      @container (max-width:295px) { .custom .unit:nth-child(n+3) { display:none; } }
+      @container (max-width:205px) { .custom .unit:nth-child(n+2) { display:none; } }
     `;
     const box = doc.createElement('div');
     box.className = 'meter';
@@ -174,20 +190,17 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
     box.append(companions, bar);
     shadowRoot.append(style, box);
 
-    function metric(parent, key) {
-      const button = doc.createElement('button');
-      button.type = 'button';
-      button.dataset.metric = key;
-      button.setAttribute('aria-expanded', 'false');
-      parent.append(button);
-      return button;
-    }
     function unit(name, title, key) {
       const group = doc.createElement('div');
       group.className = 'unit ' + name;
       if (title) group.setAttribute('aria-description', title);
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.dataset.metric = key;
+      button.setAttribute('aria-expanded', 'false');
+      group.append(button);
       bar.append(group);
-      return key ? metric(group, key) : group;
+      return button;
     }
     function label(parent, text, cls = '') {
       const span = doc.createElement('span');
@@ -210,24 +223,21 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
     label(total, '', 'value full');
     label(total, '', 'value compact');
     label(total, 'tokens', 'suffix');
-    const context = unit('context', '');
-    const count = metric(context, 'contextTokens');
-    count.className = 'count';
-    label(count, '上下文');
+    const count = unit('context count', '', 'contextTokens');
+    label(count, '上下文', 'word');
     label(count, '', 'value contextCount');
-    label(context, '·', 'dot');
-    const ratio = metric(context, 'context');
-    label(ratio, '上下文', 'short');
+    const ratio = unit('context', '', 'context');
+    label(ratio, '上下文', 'word');
     label(ratio, '', 'value occupied');
-    const io = unit('io', '↑ 最近输入　↓ 本轮输出');
-    const incoming = metric(io, 'input');
-    const outgoing = metric(io, 'output');
+    const incoming = unit('io', '最近输入', 'input');
+    const outgoing = unit('io', '本轮输出', 'output');
     pulseIcon(incoming, pulseMetrics.input[3]);
     label(incoming, '', 'value input');
     pulseIcon(outgoing, pulseMetrics.output[3]);
     label(outgoing, '', 'value output');
   }
 
+  bar.parentElement.hidden = false;
   const companions = bar.previousElementSibling;
   if (companions.dataset.variant !== variant) {
     const groups = variant === 'all' ? ['global', 'china'] :
@@ -242,17 +252,29 @@ function renderPulse(shadowRoot, data, variant = 'classic') {
       return image;
     }));
   }
-  bar.hidden = false;
+  const order = fields.join(' ');
+  if (bar.dataset.fields !== order) {
+    bar.dataset.fields = order;
+    const units = new Map([...bar.querySelectorAll('[data-metric]')].map(button => [button.dataset.metric, button.parentElement]));
+    const selected = fields.map(key => units.get(key)).filter(Boolean);
+    for (const group of units.values()) group.hidden = !selected.includes(group);
+    bar.prepend(...selected);
+    bar.classList.toggle('custom', order !== pulseFields.join(' '));
+    bar.style.setProperty('--fields-width', selected.length * 90 + 'px');
+    bar.hidden = !selected.length;
+  }
+  if (bar.hidden) return;
   const {tps, firstReplyMs, firstTokenMs, cache, sessionTokens, context, contextTokens, input, output} = data;
   const firstGroup = bar.querySelector('.first');
   const firstHint = '本轮开始到首条可见回复开始的耗时，首段消息完成后更新。' +
     (valid(firstTokenMs) ? '模型首个 token 用时 ' + latency(firstTokenMs) + '。' : '');
   if (firstGroup.ariaDescription !== firstHint) firstGroup.ariaDescription = firstHint;
-  const contextGroup = bar.querySelector('.context');
   const remaining = data.window > 0 && valid(contextTokens) ? Math.max(0, data.window - contextTokens) : null;
   const hint = remaining == null ? '上下文已用量与占用率' : '上下文剩余约 ' + remaining.toLocaleString('en-US') + ' tokens';
   const title = hint + '，剩余 10% 到 30% 为黄，低于 10% 为红';
-  if (contextGroup.ariaDescription !== title) contextGroup.ariaDescription = title;
+  for (const group of bar.querySelectorAll('.context')) {
+    if (group.ariaDescription !== title) group.ariaDescription = title;
+  }
   const cacheTone = !valid(cache) ? 'empty' : cache < .5 ? 'bad' : cache < .9 ? 'warn' : 'good';
   const ctxTone = !valid(context) ? 'empty' : context > .9 ? 'bad' : context >= .7 ? 'warn' : 'good';
   function update(key, text, tone = '') {

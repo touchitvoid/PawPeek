@@ -6,6 +6,7 @@ struct InstallerView: View {
     let icon: NSImage
     let companions: [String: NSImage]
     @State private var showingCompanions = false
+    @State private var showingFields = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var green: Color { scheme == .dark ? Color(red: 0.42, green: 0.87, blue: 0.65) : Color(red: 0.08, green: 0.47, blue: 0.28) }
@@ -55,24 +56,14 @@ struct InstallerView: View {
             VStack(spacing: -2) {
                 CompanionPreview(group: controller.companionGroup, style: controller.doubaoStyle, companions: companions, maxWidth: 412)
                     .frame(height: 58, alignment: .bottom).zIndex(1)
-                HStack(spacing: 0) {
-                    Image(systemName: "waveform.path.ecg").foregroundStyle(accent)
-                    Text(" 46.8 ").bold() + Text("TPS").foregroundColor(.secondary)
-                    Divider().padding(.horizontal, 13)
-                    Text("缓存 ").foregroundColor(.secondary) + Text("99.6%").bold().foregroundColor(green)
-                    Divider().padding(.horizontal, 13)
-                    Text("已用 ").foregroundColor(.secondary) + Text("2.4M").bold()
-                    Divider().padding(.horizontal, 13)
-                    Text("上下文 ").foregroundColor(.secondary) + Text("63%").bold().foregroundColor(green)
-                }
-                .font(.system(size: 12)).monospacedDigit().frame(height: 14)
-                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                .background(Color.white.opacity(scheme == .dark ? 0.07 : 0.9), in: RoundedRectangle(cornerRadius: 11))
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(accent.opacity(0.3)))
-                .shadow(color: violet.opacity(0.09), radius: 9, y: 4)
+                preview
+                    .frame(maxWidth: .infinity).padding(.horizontal, 10).frame(height: 36)
+                    .background(Color.white.opacity(scheme == .dark ? 0.07 : 0.9), in: RoundedRectangle(cornerRadius: 11))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(accent.opacity(0.3)))
+                    .shadow(color: violet.opacity(0.09), radius: 9, y: 4)
             }
-            .accessibilityElement(children: .ignore).accessibilityLabel("用量栏效果预览")
-            .help("示例数据，实际用量会显示在 Codex 输入框上方")
+            .accessibilityElement(children: .ignore).accessibilityLabel("输入框效果预览")
+            .help(controller.meter.visible.isEmpty ? "AI 娘直接趴在输入框上" : "示例数据，实际用量会显示在 Codex 输入框上方")
             .padding(.top, 16).padding(.bottom, 14)
 
             HStack(spacing: 8) {
@@ -90,6 +81,26 @@ struct InstallerView: View {
             .padding(.bottom, 10)
 
             HStack(spacing: 8) {
+                Image(systemName: "chart.bar.xaxis").frame(width: 16)
+                Text("显示数据栏").font(.system(size: 13, weight: .medium))
+                Toggle("显示数据栏", isOn: $controller.meter.showBar)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                Spacer()
+                if controller.meter.visible.isEmpty {
+                    Text("仅显示 AI 娘").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("显示字段（\(controller.meter.selected.count)/\(MeterField.allCases.count)）…") {
+                    showingFields = true
+                }
+                .foregroundStyle(accent)
+                .sheet(isPresented: $showingFields) {
+                    FieldChooser(controller: controller, accent: accent)
+                }
+            }
+            .disabled(controller.busy)
+            .padding(.bottom, 10)
+
+            HStack(spacing: 8) {
                 Image(systemName: "cursorarrow").frame(width: 16)
                 Text("数据弹窗").font(.system(size: 13, weight: .medium))
                 Spacer()
@@ -98,7 +109,7 @@ struct InstallerView: View {
                     Text("点击显示").tag(PopupTrigger.click)
                 }
                 .labelsHidden().pickerStyle(.segmented)
-                .disabled(controller.busy)
+                .disabled(controller.busy || controller.meter.visible.isEmpty)
             }
             .padding(.bottom, 10)
 
@@ -158,6 +169,128 @@ struct InstallerView: View {
         .frame(width: 484)
         .background(LinearGradient(colors: [violet.opacity(0.055), .clear], startPoint: .top, endPoint: .bottom))
         .background(.background)
+    }
+
+    @ViewBuilder private var preview: some View {
+        let fields = controller.meter.visible
+        if fields.isEmpty {
+            HStack(spacing: 0) {
+                Image(systemName: "plus").padding(.trailing, 8)
+                Text("给 Codex 发消息")
+                Spacer()
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 17))
+            }
+            .foregroundStyle(.secondary).font(.system(size: 12, weight: .medium))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                previewRow(fields[...], size: 12, spacing: 8)
+                previewRow(fields[...], size: 10, spacing: 4)
+                previewRow(fields[...], size: 10, spacing: 2)
+                VStack(spacing: 0) {
+                    let split = (fields.count + 1) / 2
+                    previewRow(fields[..<split], size: 10, spacing: 5)
+                    previewRow(fields[split...], size: 10, spacing: 5)
+                }
+            }
+        }
+    }
+
+    private func previewRow(_ fields: ArraySlice<MeterField>, size: CGFloat, spacing: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(fields.indices, id: \.self) { index in
+                let field = fields[index]
+                let previous = fields[..<index].last
+                let paired = field == .context && previous == .contextTokens || field == .contextTokens && previous == .context
+                if paired {
+                    Text("·").foregroundStyle(.secondary).padding(.horizontal, spacing)
+                } else if previous != nil {
+                    Divider().padding(.horizontal, spacing)
+                }
+                FieldPreview(field: field, size: size,
+                             sharedLabel: paired)
+            }
+        }
+        .font(.system(size: size, weight: .medium)).minimumScaleFactor(0.8).frame(height: 14)
+    }
+}
+
+private struct FieldPreview: View {
+    let field: MeterField
+    var size: CGFloat = 12
+    var sharedLabel = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if field == .input || field == .output {
+                Image(systemName: field == .input ? "arrow.up" : "arrow.down")
+            } else if !sharedLabel && field != .tps {
+                Text(field.label.text).foregroundStyle(.secondary)
+            }
+            Text(field.label.sample).monospacedDigit().bold()
+            if field == .tps { Text(field.label.text).foregroundStyle(.secondary) }
+        }
+        .font(.system(size: size, weight: .medium)).lineLimit(1)
+    }
+}
+
+struct FieldChooser: View {
+    @ObservedObject var controller: Controller
+    let accent: Color
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("数据栏字段").font(.system(size: 18, weight: .semibold))
+                Spacer()
+                Button("恢复字段") {
+                    var settings = controller.meter
+                    settings.order = MeterField.allCases
+                    settings.hidden = []
+                    controller.meter = settings
+                }
+                .help("恢复默认勾选和顺序")
+                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Text("勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。")
+                .font(.callout).foregroundStyle(.secondary)
+            List {
+                ForEach(controller.meter.order, id: \.self) { field in
+                    HStack(spacing: 10) {
+                        Toggle(field.label.title, isOn: Binding(
+                            get: { !controller.meter.hidden.contains(field) },
+                            set: { selected in
+                                if selected { controller.meter.hidden.remove(field) }
+                                else { controller.meter.hidden.insert(field) }
+                            }
+                        )).toggleStyle(.checkbox)
+                        Spacer()
+                        FieldPreview(field: field)
+                        Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+                            .accessibilityLabel("拖动排序")
+                    }
+                    .frame(height: 32).contentShape(Rectangle())
+                }
+                .onMove { source, destination in
+                    controller.meter.order.move(fromOffsets: source, toOffset: destination)
+                }
+            }
+            .listStyle(.plain).frame(height: 320)
+            .clipShape(InstallerFocus.shape)
+            .overlay(InstallerFocus.shape.stroke(Color.primary.opacity(0.1)))
+            HStack {
+                Text("已选 \(controller.meter.selected.count) 项").foregroundStyle(accent)
+                if !controller.meter.showBar {
+                    Text("数据栏已关闭，开启后显示所选字段").foregroundStyle(.secondary)
+                } else if controller.meter.selected.isEmpty {
+                    Text("未选择字段，仅显示 AI 娘").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+        }
+        .padding(20).frame(width: 448)
+        .background(.background)
+        .onExitCommand { dismiss() }
     }
 }
 

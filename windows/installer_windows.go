@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -96,6 +97,10 @@ const (
 	seedID         = 114
 	pickerID       = 115
 	doneID         = 116
+	barID          = 117
+	fieldsID       = 118
+	resetID        = 119
+	fieldID        = 120 // consecutive IDs in display order
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
@@ -109,10 +114,14 @@ var companionGroups = [...]struct{ key, title string }{
 
 type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
-	picker                                                     uintptr
+	picker, barToggle, fieldsButton, fieldSummary              uintptr
 	groupButtons                                               [len(companionGroups)]uintptr
-	mainControls, pickerControls                               []uintptr
-	picking                                                    bool
+	mainControls, pickerControls, fieldControls                []uintptr
+	picking                                                    uintptr
+	bar                                                        dataBar
+	fieldRows                                                  [len(defaultFields)]uintptr
+	fieldBounds                                                [len(defaultFields)]image.Rectangle
+	drag                                                       *fieldDrag
 	previewSize                                                image.Point
 	previews                                                   map[string]*image.RGBA
 	home, shortcut, client, selected, message                  string
@@ -123,6 +132,7 @@ type installer struct {
 	darkBrush                                                  uintptr
 	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
 	companions                                                 atomic.Value // resolved artwork key for the pipe
+	visibleBar                                                 atomic.Pointer[barSnapshot]
 	popupTrigger                                               atomic.Uint32
 	settingsChanged                                            chan struct{}
 	dispatch                                                   chan func()
@@ -242,11 +252,11 @@ func companionPreviews(size image.Point) (map[string]*image.RGBA, error) {
 	return previews, nil
 }
 
-func (t *installer) showPicker(open bool) {
-	if t.picking == open {
+func (t *installer) showPicker(id uintptr) {
+	if t.picking == id {
 		return
 	}
-	if open && t.previews == nil {
+	if id == pickerID && t.previews == nil {
 		var err error
 		t.previews, err = companionPreviews(t.previewSize)
 		if err != nil {
@@ -254,24 +264,32 @@ func (t *installer) showPicker(open bool) {
 			return
 		}
 	}
-	t.picking = open
-	hide, show := t.mainControls, t.pickerControls
-	focus := t.groupButtons[t.companionGroup]
-	if !open {
-		hide, show = show, hide
-		focus = t.picker
+	if t.drag != nil {
+		user.NewProc("ReleaseCapture").Call()
 	}
+	pages := map[uintptr][]uintptr{0: t.mainControls, pickerID: t.pickerControls, fieldsID: t.fieldControls}
+	previous := t.picking
+	t.picking = id
 	visibility := user.NewProc("ShowWindow")
-	for _, handle := range hide {
+	for _, handle := range pages[previous] {
 		visibility.Call(handle, 0)
 	}
-	for _, handle := range show {
+	for _, handle := range pages[id] {
 		if handle != t.remove && handle != t.choose {
 			visibility.Call(handle, 5)
 		}
 	}
-	if !open {
+	focus := t.picker
+	switch id {
+	case 0:
+		if previous == fieldsID {
+			focus = t.fieldsButton
+		}
 		t.render()
+	case pickerID:
+		focus = t.groupButtons[t.companionGroup]
+	case fieldsID:
+		focus = t.fieldRows[0]
 	}
 	user.NewProc("SetFocus").Call(focus)
 	t.refreshSettings(false)
@@ -313,6 +331,7 @@ func runInstaller(home string, launch bool) error {
 	if style := readSetting(settingsKey, "DoubaoStyle", 0); style <= seedID-doujieID {
 		t.doubaoStyle = style
 	}
+	t.bar = readDataBar()
 	t.darkBrush, _, _ = gdi.NewProc("CreateSolidBrush").Call(darkBackground)
 	if t.darkBrush == 0 {
 		return errors.New("无法创建窗口画刷。")
@@ -327,7 +346,7 @@ func runInstaller(home string, launch bool) error {
 	}
 
 	const style = 0x00ca0000 // caption, system menu, minimize
-	const clientW, clientH = 484, 444
+	const clientW, clientH = 484, 488
 	var frame, area struct{ left, top, right, bottom int32 }
 	user.NewProc("AdjustWindowRect").Call(uintptr(unsafe.Pointer(&frame)), style, 0)
 	if ok, _, _ := user.NewProc("SystemParametersInfoW").Call(0x30, 0, uintptr(unsafe.Pointer(&area)), 0); ok == 0 { // SPI_GETWORKAREA
@@ -391,31 +410,47 @@ func runInstaller(home string, launch bool) error {
 	add("BUTTON", "跟随系统", button, systemID, body, 120, 176, 124, 32)
 	add("BUTTON", "浅色", button, lightID, body, 252, 176, 100, 32)
 	add("BUTTON", "深色", button, darkID, body, 360, 176, 100, 32)
-	add("STATIC", "数据弹窗", 0, 0, bold, 24, 226, 80, 22)
-	add("BUTTON", "悬浮显示", button, hoverID, body, 120, 220, 166, 32)
-	add("BUTTON", "点击显示", button, clickID, body, 294, 220, 166, 32)
-	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 270, 80, 22)
-	t.picker = add("BUTTON", "", button, pickerID, body, 120, 264, 340, 32)
-	t.status = add("STATIC", "", 0, 0, bold, 24, 318, 436, 23)
-	t.hint = add("STATIC", "", 0, 0, body, 24, 345, 436, 38)
-	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 384, 134, 38)
-	t.action = add("BUTTON", "", button, actionID, bold, 300, 384, 160, 38)
+	add("STATIC", "显示数据栏", 0, 0, bold, 24, 226, 90, 22)
+	t.barToggle = add("BUTTON", "", button, barID, body, 120, 220, 166, 32)
+	t.fieldsButton = add("BUTTON", "", button, fieldsID, body, 294, 220, 166, 32)
+	add("STATIC", "数据弹窗", 0, 0, bold, 24, 270, 80, 22)
+	add("BUTTON", "悬浮显示", button, hoverID, body, 120, 264, 166, 32)
+	add("BUTTON", "点击显示", button, clickID, body, 294, 264, 166, 32)
+	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 314, 80, 22)
+	t.picker = add("BUTTON", "", button, pickerID, body, 120, 308, 340, 32)
+	t.status = add("STATIC", "", 0, 0, bold, 24, 362, 436, 23)
+	t.hint = add("STATIC", "", 0, 0, body, 24, 389, 436, 38)
+	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 428, 134, 38)
+	t.action = add("BUTTON", "", button, actionID, bold, 300, 428, 160, 38)
 
 	controls = &t.pickerControls
 	add("STATIC", "AI 娘选择", 0, 0, title, 24, 18, 240, 34)
-	add("BUTTON", "完成", button, doneID, body, 352, 20, 108, 32)
+	done := add("BUTTON", "完成", button, doneID, body, 352, 20, 108, 32)
 	t.previewSize = image.Pt(int(scale(288)), int(scale(54)))
 	for i := range companionGroups {
-		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 66+76*i, 436, 68)
+		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 72+84*i, 436, 68)
 	}
-	add("STATIC", "豆包形象", 0, 0, bold, 24, 392, 80, 22)
-	add("BUTTON", "豆姐", button, doujieID, body, 120, 386, 166, 32)
-	add("BUTTON", "Seed 娘", button, seedID, body, 294, 386, 166, 32)
+	add("STATIC", "豆包形象", 0, 0, bold, 24, 430, 80, 22)
+	add("BUTTON", "豆姐", button, doujieID, body, 120, 424, 166, 32)
+	add("BUTTON", "Seed 娘", button, seedID, body, 294, 424, 166, 32)
+
+	controls = &t.fieldControls
+	t.fieldControls = append(t.fieldControls, done)
+	add("STATIC", "数据栏字段", 0, 0, title, 24, 18, 196, 34)
+	add("BUTTON", "重置勾选与排序", button, resetID, body, 224, 20, 120, 32)
+	add("STATIC", "勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。", 0, 0, body, 24, 62, 436, 24)
+	for i := range t.fieldRows {
+		y := 90 + 44*i
+		t.fieldRows[i] = add("BUTTON", "", button, fieldID+uintptr(i), body, 24, y, 436, 38)
+		t.fieldBounds[i] = image.Rect(int(scale(24)), int(scale(y-3)), int(scale(24)+scale(436)), int(scale(y+41)))
+	}
+	t.fieldSummary = add("STATIC", "", 0, 0, body, 24, 446, 436, 24)
 	if failed {
 		return errors.New("无法创建安装控件。")
 	}
 	t.applyTheme()
 	t.applyCompanions()
+	t.applyDataBar(false)
 	t.load()
 	if launch && t.installed && t.client != "" {
 		t.start()
@@ -435,7 +470,17 @@ func runInstaller(home string, launch bool) error {
 		if result == 0 {
 			return nil
 		}
-		if msg.message == 0x100 && msg.wparam == 13 && (t.picking || msg.window == t.picker) { // Enter
+		if t.picking == fieldsID && (msg.message == 0x201 || msg.message == 0x203) { // WM_LBUTTONDOWN / DBLCLK before button capture
+			if row := slices.Index(t.fieldRows[:], msg.window); row >= 0 {
+				user.NewProc("SetFocus").Call(msg.window)
+				user.NewProc("SetCapture").Call(t.window)
+				t.drag = &fieldDrag{from: row, to: row}
+				t.refreshSettings(false)
+				continue
+			}
+		}
+		if msg.message == 0x100 && msg.wparam == 13 && (t.picking != 0 || msg.window == t.picker ||
+			msg.window == t.fieldsButton || msg.window == t.barToggle) { // Enter
 			user.NewProc("SendMessageW").Call(msg.window, 0xf5, 0, 0) // BM_CLICK
 			continue
 		}
@@ -463,7 +508,7 @@ func (t *installer) load() {
 }
 
 func (t *installer) render() {
-	if t.picking {
+	if t.picking != 0 {
 		return
 	}
 	path := t.client
@@ -477,13 +522,15 @@ func (t *installer) render() {
 			hint = "客户端位置已失效，请卸载后重新选择。"
 		}
 		if t.running {
-			status, hint, action = t.message, "关闭此窗口不会中断连接。再次打开 PawPeek 即可管理。", "隐藏用量栏"
+			status, hint, action = t.message, "关闭此窗口不会中断连接。再次打开 PawPeek 即可管理。", "隐藏全部"
 			if !t.enabled.Load() {
-				status, action = "用量栏已隐藏", "显示用量栏"
+				status, action = "已隐藏全部", "显示全部"
+			} else if len(t.visibleBar.Load().fields) == 0 {
+				hint = "只显示 AI 娘。开启数据栏并勾选字段即可显示用量。"
 			}
 		}
 	} else if t.running {
-		status, hint = "已卸载", "数据栏将移除，连接保留至客户端退出。"
+		status, hint = "已卸载", "数据栏和 AI 娘将移除，连接保留至客户端退出。"
 	} else if t.message != "" {
 		status = t.message
 	}
@@ -517,7 +564,7 @@ func (t *installer) render() {
 }
 
 func (t *installer) show() {
-	t.showPicker(false)
+	t.showPicker(0)
 	user.NewProc("ShowWindow").Call(t.window, 9)
 	user.NewProc("SetForegroundWindow").Call(t.window)
 }
@@ -555,14 +602,25 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		if t.window != 0 && t.theme == 0 {
 			t.applyTheme()
 		}
+	case 0x200, 0x202: // WM_MOUSEMOVE, WM_LBUTTONUP
+		if t.drag != nil {
+			t.dragFields(image.Pt(int(int16(lparam)), int(int16(lparam>>16))), message == 0x202)
+		}
+	case 0x215: // WM_CAPTURECHANGED
+		if t.drag != nil {
+			t.drag = nil
+			t.refreshSettings(false)
+		}
 	case 0x111: // WM_COMMAND
-		switch wparam & 0xffff {
+		id := wparam & 0xffff
+		switch id {
 		case actionID:
 			if t.client == "" && !t.running {
 				break
 			}
 			if t.installed && t.running {
 				t.enabled.Store(!t.enabled.Load())
+				t.refreshSettings(true)
 				t.render()
 			} else if t.installed {
 				t.start()
@@ -624,8 +682,17 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 					showMessage(window, "无法保存数据弹窗设置，仅本次生效。")
 				}
 			}
-		case pickerID, doneID:
-			t.showPicker(wparam&0xffff == pickerID)
+		case barID:
+			t.bar.Hidden = !t.bar.Hidden
+			t.applyDataBar(true)
+			t.render()
+		case pickerID, fieldsID:
+			t.showPicker(id)
+		case doneID:
+			t.showPicker(0)
+		case resetID:
+			t.bar.Fields = defaultFields
+			t.applyDataBar(true)
 		case classicID, globalID, chinaID, allID:
 			group := uint32(wparam&0xffff) - classicID
 			if group != t.companionGroup {
@@ -649,14 +716,24 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		case updateID:
 			t.checkUpdates(true)
 		case 2: // IDCANCEL
-			if t.picking {
-				t.showPicker(false)
+			if t.drag != nil {
+				user.NewProc("ReleaseCapture").Call()
+				break
+			}
+			if t.picking != 0 {
+				t.showPicker(0)
 				break
 			}
 			user.NewProc("PostMessageW").Call(window, 0x10, 0, 0)
+		default:
+			if id >= fieldID && id < fieldID+uintptr(len(t.fieldRows)) {
+				field := &t.bar.Fields[id-fieldID]
+				field.Hidden = !field.Hidden
+				t.applyDataBar(true)
+			}
 		}
 	case 0x10: // WM_CLOSE
-		t.showPicker(false)
+		t.showPicker(0)
 		if t.running || t.manualUpdate {
 			user.NewProc("ShowWindow").Call(window, 0)
 		} else {
@@ -705,6 +782,10 @@ func (t *installer) drawButton(item uintptr) {
 	if dark {
 		bg, fg = 0x443c38, 0xf6f2ef
 	}
+	row := int(button.id) - fieldID
+	if t.drag != nil && row >= 0 && row == t.drag.to {
+		bg, fg = 0xd14f6b, 0xffffff
+	}
 	switch button.id {
 	case actionID, systemID + t.theme, hoverID + t.popupTrigger.Load(), classicID + t.companionGroup, doujieID + t.doubaoStyle:
 		bg, fg = 0xd14f6b, 0xffffff
@@ -742,13 +823,37 @@ func (t *installer) drawButton(item uintptr) {
 	var text [128]uint16
 	n, _, _ := user.NewProc("GetWindowTextW").Call(button.window, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
 	label := *r
+	align := uintptr(0x25) // DT_CENTER | DT_VCENTER | DT_SINGLELINE
 	if button.id >= classicID && button.id <= allID {
 		label.right = r.right * 122 / 436
 		if thumb := t.previews[t.companionKey(button.id-classicID)]; thumb != nil {
 			drawPreview(dc, bg, thumb, int(r.right+label.right)/2, int(r.bottom)/2)
 		}
+	} else if button.id == barID {
+		h := uintptr(r.bottom)
+		x := h * 5 / 4
+		track, offset := uintptr(0x888888), h/16
+		if !t.bar.Hidden {
+			track, offset = 0xd14f6b, h*9/16
+		}
+		gdi.NewProc("SetDCBrushColor").Call(dc, track)
+		gdi.NewProc("RoundRect").Call(dc, x, h/4, x+h, h*3/4, h/2, h/2)
+		gdi.NewProc("SetDCBrushColor").Call(dc, 0xffffff)
+		gdi.NewProc("Ellipse").Call(dc, x+offset, h*5/16, x+offset+h*3/8, h*11/16)
+		label.left = r.bottom * 5 / 4
+	} else if row >= 0 && row < len(t.fieldRows) {
+		bar := t.bar
+		if t.drag != nil && t.drag.to >= 0 {
+			bar.move(t.drag.from, t.drag.to)
+			n = uintptr(copy(text[:], utf16.Encode([]rune(bar.Fields[row].title))))
+		}
+		field := bar.Fields[row]
+		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden)
+		label.left, label.right = r.bottom*3/2, r.right-r.bottom*3/2
+		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(field.example))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x26)
+		align = 0x24
 	}
-	user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&text[0])), n, uintptr(unsafe.Pointer(&label)), 0x25)
+	user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&text[0])), n, uintptr(unsafe.Pointer(&label)), align)
 	if button.state&0x10 != 0 && button.state&0x200 == 0 { // ODS_FOCUS
 		user.NewProc("DrawFocusRect").Call(dc, uintptr(unsafe.Pointer(r)))
 	}

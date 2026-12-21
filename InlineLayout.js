@@ -14,12 +14,30 @@ function pulseVisible(node) {
         node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
 }
 
+function pulseEdge(host) {
+    const row = pulseInputRow(host);
+    const card = row?.matches(composerSurface) ? row : row?.querySelector(composerSurface) || row;
+    let top = card?.getBoundingClientRect().top;
+    // A visible queue covers the card's top edge. Rest on the queue until it disappears.
+    for (let rail = host?.nextElementSibling; rail && rail !== row; rail = rail.nextElementSibling) {
+        const box = rail.getBoundingClientRect();
+        if (box.height && pulseVisible(rail)) top = Math.min(top, box.top);
+    }
+    return top;
+}
+
+function pulseTimerBottom(host) {
+    const timer = host?.parentElement.querySelector('[data-above-composer-portal] [role="timer"]');
+    const pill = timer?.closest(".border") || timer;
+    return pill && pulseVisible(pill) ? pill.getBoundingClientRect().bottom : -Infinity;
+}
+
 function attachPulse(render) {
     const host = document.createElement("div");
     host.setAttribute("data-paw-peek", "");
-    host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;padding-bottom:calc(var(--spacing,4px) * 1.5);pointer-events:none!important";
+    host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;pointer-events:none!important";
     const shadow = host.attachShadow({ mode: "open" });
-    let thread = "", pending = null, details = null, disposed = false;
+    let thread = null, pending = null, details = null, disposed = false, artOnly = false;
     let scheduled = null, rendered = null;
 
     function syncFocus() {
@@ -69,10 +87,10 @@ function attachPulse(render) {
     }
 
     function clear() {
-        if (!thread) return;
+        if (thread === null) return;
         stopObserving();
         rendered = null;
-        thread = "";
+        thread = null;
         pending = null;
         details?.reset();
         host.remove();
@@ -81,8 +99,9 @@ function attachPulse(render) {
     function sync(current = pulseThread()) {
         clearTimeout(scheduled);
         scheduled = null;
-        if (!thread || disposed) return;
-        if (current !== thread) return clear();
+        if (thread === null || disposed) return;
+        if (current !== thread && !artOnly) return clear();
+        thread = current;
         const row = composerRow();
         if (!row) {
             details?.close();
@@ -103,11 +122,22 @@ function attachPulse(render) {
             syncFocus();
         }
         if (pending !== null) {
-            render(shadow, pending.data, pending.variant);
-            details ??= pulseDetails(shadow);
-            details.update(pending.data, pending.version, pending.trigger);
+            render(shadow, pending.data, pending.variant, pending.fields);
+            if (!artOnly) {
+                details ??= pulseDetails(shadow);
+                details.update(pending.data, pending.version, pending.trigger);
+            }
             rendered = pending.signature;
             pending = null;
+        }
+        if (artOnly) {
+            // Measure the unshifted wrapper so nested margins and row gaps never accumulate.
+            const art = shadow.querySelector(".companions");
+            const box = art.parentElement.getBoundingClientRect();
+            const gap = pulseEdge(host) - box.bottom;
+            const overlap = pulseTimerBottom(host) - host.getBoundingClientRect().top - gap;
+            art.style.translate = `0 ${gap}px`;
+            host.style.paddingTop = `${Math.min(box.height, Math.max(0, overlap))}px`;
         }
     }
 
@@ -116,9 +146,13 @@ function attachPulse(render) {
         if (scheduled !== null) return;
         if (records.some(record => {
             const node = record.target;
+            if (node === host) return false;
+            if (artOnly && host.parentElement?.contains(node) &&
+                (node.matches(composerSurface) || node.closest("[data-above-composer-portal]"))) return true;
             if (record.type === "attributes") {
                 return record.attributeName === "data-response-update-thread" || node.contains(host) ||
-                    (node.parentElement === host.parentElement && node === pulseInputRow(host)) || hasMarker(node);
+                    (!host.isConnected && ["hidden", "inert", "aria-hidden"].includes(record.attributeName)) ||
+                    (node.parentElement === host.parentElement && (node === pulseInputRow(host) || node.matches(aboveRail))) || hasMarker(node);
             }
             return !host.isConnected || node === host.parentElement || node.nodeName === "TITLE" ||
                 [...record.addedNodes, ...record.removedNodes].some(hasMarker);
@@ -126,7 +160,7 @@ function attachPulse(render) {
     });
 
     function observe() {
-        if (document.hidden || !thread) return;
+        if (document.hidden || thread === null) return;
         observer.observe(document.documentElement, {
             childList: true, subtree: true,
             attributeFilter: ["data-response-update-thread", "hidden", "inert", "aria-hidden", "class", "style"]
@@ -135,7 +169,7 @@ function attachPulse(render) {
 
     function visibilityChanged() {
         if (document.hidden) return stopObserving();
-        if (!thread) return;
+        if (thread === null) return;
         observe();
         sync();
         syncFocus();
@@ -143,20 +177,25 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic") {
+        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields) {
             if (disposed) return;
-            if (data == null || !current) return clear();
+            const hideBar = fields?.length === 0;
+            if (data == null || (!current && !hideBar)) return clear();
             if (host.dataset.theme !== theme) host.dataset.theme = theme;
-            if (thread !== current) {
+            if (thread !== current || artOnly !== hideBar) {
                 details?.reset();
                 rendered = null;
                 thread = current;
+                artOnly = hideBar;
+                host.style.paddingBottom = artOnly ? "0" : "calc(var(--spacing,4px) * 1.5)";
+                host.style.paddingTop = "";
+                shadow.querySelector(".companions")?.style.removeProperty("translate");
                 observe();
             }
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
-                version?.current, version?.latest, version?.busy, theme, trigger, variant]);
-            pending = signature === rendered ? null : {data, version, trigger, variant, signature};
+                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields]);
+            pending = signature === rendered ? null : {data, version, trigger, variant, fields, signature};
             sync(current);
             const upgrade = details?.takeUpgrade();
             if (upgrade) rendered = null;
@@ -196,27 +235,26 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme, trigger, variant) {
+        refresh(expected, data, version, theme, trigger, variant, fields) {
             const current = pulseThread();
+            const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
-            const local = data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
-            const visible = current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme, trigger, variant);
+            const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
+            const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");
             const bar = host?.shadowRoot?.querySelector(".pulse")?.getBoundingClientRect();
             const companions = host?.shadowRoot?.querySelector(".companions");
             const art = companions?.getBoundingClientRect();
-            const row = pulseInputRow(host);
-            const card = row?.matches(composerSurface) ? row : row?.querySelector(composerSurface) || row;
-            const edge = card?.getBoundingClientRect().top;
-            const timer = host?.parentElement.querySelector('[data-above-composer-portal] [role="timer"]');
-            const pill = timer?.closest(".border") || timer;
-            const mounted = !!(bar?.height && bar.width && art?.height && !host.closest(composerSurface) &&
+            const edge = pulseEdge(host);
+            const surface = artOnly ? edge : bar?.top;
+            const mounted = !!(art?.height && art.width && !host.closest(composerSurface) &&
                 [...companions.children].every(image => image.naturalWidth) &&
-                art.bottom >= bar.top && art.bottom <= bar.top + 6 && bar.bottom < edge &&
-                (!pill || !pulseVisible(pill) || pill.getBoundingClientRect().bottom < art.top));
+                art.bottom >= surface && art.bottom <= surface + 6 &&
+                (artOnly ? !bar?.height : bar?.height && bar.width && bar.bottom < edge) &&
+                pulseTimerBottom(host) <= art.top);
             return {key: current, mounted, upgrade};
         },
         dispose() {
