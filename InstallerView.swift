@@ -114,7 +114,7 @@ struct InstallerView: View {
             .padding(.bottom, 10)
 
             HStack(spacing: 8) {
-                Image(systemName: "person.3").frame(width: 16)
+                CompanionIcon().frame(width: 16).padding(.trailing, 3)
                 Text("AI 娘选择").font(.system(size: 13, weight: .medium))
                 Spacer()
                 Button { showingCompanions = true } label: {
@@ -508,6 +508,18 @@ struct FieldStyleEditor: View {
     }
 }
 
+private struct CompanionIcon: View {
+    private static let image = Bundle.main.url(forResource: "DeepSeek", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
+
+    var body: some View {
+        if let image = Self.image {
+            Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                .frame(width: 28, height: 28).accessibilityHidden(true)
+        }
+    }
+}
+
 private struct CompanionPreview: View {
     let group: CompanionGroup
     let style: DoubaoStyle
@@ -542,6 +554,7 @@ private struct CompanionChooser: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
+                CompanionIcon()
                 Text("AI 娘选择").font(.system(size: 18, weight: .semibold))
                 Spacer()
                 Button("完成") { dismiss() }

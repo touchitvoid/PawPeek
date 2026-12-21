@@ -25,7 +25,8 @@ var (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--self-check" {
-		if appName == "" || !stableVersion.MatchString(version) ||
+		_, iconErr := companionIcon(28)
+		if iconErr != nil || appName == "" || !stableVersion.MatchString(version) ||
 			!strings.Contains(pulseScript, "function installPulse(") ||
 			!strings.Contains(pulseScript, "class PulseHistory") ||
 			!strings.Contains(pulseScript, "function renderPulse(") ||

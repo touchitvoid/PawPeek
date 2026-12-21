@@ -652,6 +652,7 @@ if CommandLine.arguments.contains("--self-check") {
           let meter = try? String(contentsOf: dir.appendingPathComponent("Pixel.js"), encoding: .utf8),
           meter.contains("companionArt"),
           companionFiles.values.allSatisfy({ NSImage(contentsOf: dir.appendingPathComponent($0)) != nil }),
+          NSImage(contentsOf: dir.appendingPathComponent("DeepSeek.png")) != nil,
           bundle.url(forResource: "PawPeek", withExtension: "icns") != nil
     else { exit(1) }
     if let repo = bundle.object(forInfoDictionaryKey: "PulseRepository") as? String, !repo.isEmpty {

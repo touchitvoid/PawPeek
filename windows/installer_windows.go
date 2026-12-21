@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"math/bits"
 	"os"
@@ -132,6 +133,7 @@ type installer struct {
 	editor                                                     styleEditor
 	fieldBounds                                                [len(defaultFields)]image.Rectangle
 	drag                                                       *fieldDrag
+	pickerIcon                                                 *image.RGBA
 	previewSize                                                image.Point
 	previews                                                   map[string]*image.RGBA
 	home, shortcut, client, selected, message                  string
@@ -229,6 +231,16 @@ func (t *installer) applyCompanions() {
 		setText(t.groupButtons[i], mark+group.title)
 	}
 	t.refreshSettings(changed)
+}
+
+func companionIcon(side int) (*image.RGBA, error) {
+	img, err := png.Decode(bytes.NewReader(bundle.DeepSeekIcon))
+	if err != nil {
+		return nil, err
+	}
+	icon := image.NewRGBA(image.Rect(0, 0, side, side))
+	draw.CatmullRom.Scale(icon, icon.Bounds(), img, img.Bounds(), draw.Src, nil)
+	return icon, nil
 }
 
 func companionPreviews(size image.Point) (map[string]*image.RGBA, error) {
@@ -434,6 +446,7 @@ func runInstaller(home string, launch bool) error {
 	add("BUTTON", "点击显示", button, clickID, body, 294, 264, 166, 32)
 	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 314, 80, 22)
 	t.picker = add("BUTTON", "", button, pickerID, body, 120, 308, 340, 32)
+	t.pickerIcon, _ = companionIcon(int(scale(28)))
 	t.status = add("STATIC", "", 0, 0, bold, 24, 362, 436, 23)
 	t.hint = add("STATIC", "", 0, 0, body, 24, 389, 436, 38)
 	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 428, 134, 38)
@@ -893,6 +906,9 @@ func (t *installer) drawButton(item uintptr) {
 		gdi.NewProc("SetDCBrushColor").Call(dc, uintptr(bits.ReverseBytes32(rgb)>>8))
 		gdi.NewProc("Ellipse").Call(dc, h/3+inset, h/4+inset, h/3+h/2-inset, h*3/4-inset)
 		label.left = r.bottom * 5 / 6
+	} else if button.id == pickerID && t.pickerIcon != nil {
+		drawPreview(dc, bg, t.pickerIcon, int(r.bottom), int(r.bottom)/2)
+		label.left = r.bottom * 3 / 2
 	} else if button.id == barID {
 		h := uintptr(r.bottom)
 		x := h * 5 / 4

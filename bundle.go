@@ -28,6 +28,9 @@ var china []byte
 //go:embed CompanionsChinaSeed.webp
 var chinaSeed []byte
 
+//go:embed assets/DeepSeek.png
+var DeepSeekIcon []byte
+
 var CompanionArt = map[string][]byte{
 	"classic": companions, "global": global, "china": china, "chinaSeed": chinaSeed,
 }
