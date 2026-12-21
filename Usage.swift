@@ -1,9 +1,10 @@
 import Foundation
 import SQLite3
 
-struct Session: Equatable {
+struct Session {
     let id: String
     let file: URL
+    var indexedTokens = 0
 
     // Prefer the visible thread ID. Older client views expose only the title.
     static func find(key: String, home: URL) -> Session? {
@@ -16,15 +17,17 @@ struct Session: Equatable {
         guard sqlite3_open_v2(home.appendingPathComponent(state).path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
 
         let match = UUID(uuidString: key) != nil ? "id = ?1" : "(name = ?1 OR (coalesce(name, '') = '' AND title = ?1))"
-        let sql = "SELECT id, rollout_path FROM threads WHERE archived = 0 AND " + match + " LIMIT 2"
+        let filter = " FROM threads WHERE archived = 0 AND " + match + " LIMIT 2"
         var query: OpaquePointer?
         defer { sqlite3_finalize(query) }
-        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK,
-              sqlite3_bind_text(query, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+        guard sqlite3_prepare_v2(db, "SELECT id, rollout_path, tokens_used" + filter, -1, &query, nil) == SQLITE_OK ||
+              sqlite3_prepare_v2(db, "SELECT id, rollout_path, 0" + filter, -1, &query, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_bind_text(query, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
               sqlite3_step(query) == SQLITE_ROW, let key = sqlite3_column_text(query, 0),
               let path = sqlite3_column_text(query, 1) else { return nil }
         let id = String(cString: key)
         let file = URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath()
+        let indexedTokens = Int(sqlite3_column_int64(query, 2))
         let root = home.appendingPathComponent("sessions").resolvingSymlinksInPath()
         // Resumed threads can append a session UUID after the thread ID.
         let parts = file.deletingPathExtension().lastPathComponent.split(separator: "_", maxSplits: 1, omittingEmptySubsequences: false)
@@ -32,7 +35,7 @@ struct Session: Equatable {
               file.pathExtension == "jsonl", UUID(uuidString: id) != nil,
               parts[0] == id || parts[0].hasSuffix("-" + id),
               parts.count == 1 || UUID(uuidString: String(parts[1])) != nil else { return nil }
-        return Session(id: id, file: file)
+        return Session(id: id, file: file, indexedTokens: indexedTokens)
     }
 }
 
@@ -50,7 +53,7 @@ struct Usage: Encodable {
     private(set) var cache: Double?
     private(set) var context: Double?
     private(set) var contextTokens: Int?
-    private(set) var sessionTokens: Int?
+    fileprivate(set) var sessionTokens: Int?
     private(set) var input: Int?
     private(set) var output: Int?
     private var turn: String?
@@ -180,19 +183,42 @@ struct Usage: Encodable {
 }
 
 final class LogReader {
-    private var session: Session?
+    private var thread: String?
+    private var path: URL?
+    private var sessionTokens = 0
     private var offset: UInt64 = 0
     private var inode: UInt64 = 0
     private var pending = Data()
     private var usage = Usage()
 
     func read(_ target: Session) throws -> Usage {
+        if thread != target.id {
+            thread = target.id
+            path = nil
+            sessionTokens = 0
+        }
+        // The index and the log overlap. A resumed log may have no measurements yet.
+        sessionTokens = max(sessionTokens, target.indexedTokens)
+        var result: Usage
+        do {
+            result = try readLog(target)
+        } catch let error as CocoaError where sessionTokens > 0 &&
+                (error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile) {
+            path = nil
+            result = Usage()
+        }
+        sessionTokens = max(sessionTokens, result.sessionTokens ?? 0)
+        if sessionTokens > 0 { result.sessionTokens = sessionTokens }
+        return result
+    }
+
+    private func readLog(_ target: Session) throws -> Usage {
         let file = try FileHandle(forReadingFrom: target.file)
         defer { try? file.close() }
         var info = stat()
         guard fstat(file.fileDescriptor, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
         let end = UInt64(info.st_size)
-        if target != session || offset > end || inode != info.st_ino {
+        if target.file != path || offset > end || inode != info.st_ino {
             usage = Usage()
             pending.removeAll()
             // Start close to the last turn even in a large, long-lived conversation.
@@ -220,7 +246,7 @@ final class LogReader {
                 }
             }
             offset = cursor
-            session = target
+            path = target.file
             inode = info.st_ino
         }
         try file.seek(toOffset: offset)

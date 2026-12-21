@@ -54,6 +54,7 @@ func columnText(stmt, column uintptr) string {
 
 type session struct {
 	id, path string
+	tokens   int64
 }
 
 func findSession(home, key string) session {
@@ -95,8 +96,14 @@ func findSession(home, key string) session {
 	if sessionUUID.MatchString(key) {
 		match = "id = ?1"
 	}
-	query, _ := syscall.BytePtrFromString("SELECT id, rollout_path FROM threads WHERE archived = 0 AND " + match + " LIMIT 2")
-	rc, _, _ = sqlPrepare.Call(db, uintptr(unsafe.Pointer(query)), ^uintptr(0), uintptr(unsafe.Pointer(&stmt)), 0)
+	// Older indexes may not have a tokens_used column.
+	for _, tokens := range []string{"tokens_used", "0"} {
+		query, _ := syscall.BytePtrFromString("SELECT id, rollout_path, " + tokens + " FROM threads WHERE archived = 0 AND " + match + " LIMIT 2")
+		rc, _, _ = sqlPrepare.Call(db, uintptr(unsafe.Pointer(query)), ^uintptr(0), uintptr(unsafe.Pointer(&stmt)), 0)
+		if rc == 0 {
+			break
+		}
+	}
 	if rc != 0 || stmt == 0 {
 		return session{}
 	}
@@ -113,7 +120,10 @@ func findSession(home, key string) session {
 	if rc, _, _ = sqlStep.Call(stmt); rc != row {
 		return session{}
 	}
-	s := session{columnText(stmt, 0), columnText(stmt, 1)}
+	s := session{id: columnText(stmt, 0), path: columnText(stmt, 1)}
+	if tokens, err := strconv.ParseInt(columnText(stmt, 2), 10, 64); err == nil && tokens > 0 {
+		s.tokens = tokens
+	}
 	if rc, _, _ = sqlStep.Call(stmt); rc != done || !sessionUUID.MatchString(s.id) {
 		return session{}
 	}
@@ -158,6 +168,7 @@ type sessionReader struct {
 	home, key  string
 	nextLookup time.Time
 	source     session
+	tokens     int64
 	info       os.FileInfo
 	log        usageLog
 }
@@ -169,7 +180,11 @@ func (r *sessionReader) read(home, key string) any {
 	}
 	if r.home != home || r.key != key || !time.Now().Before(r.nextLookup) {
 		source := findSession(home, key)
-		if source != r.source || home != r.home {
+		changed := source.id != r.source.id || home != r.home
+		if changed {
+			r.tokens = 0
+		}
+		if changed || source.path != r.source.path {
 			r.info = nil
 			r.log = usageLog{}
 		}
@@ -188,16 +203,22 @@ func (r *sessionReader) read(home, key string) any {
 	if err != nil || !s.validPath(sessionPath(root), sessionPath(s.path)) {
 		return nil
 	}
+	tokens := max(s.tokens, r.tokens)
+	file, err := os.Open(s.path)
+	if err != nil {
+		if os.IsNotExist(err) && tokens > 0 {
+			r.info = nil
+			r.tokens = tokens
+			return usageStats{SessionTokens: &tokens}
+		}
+		return nil
+	}
+	defer file.Close()
 	dir, err := os.Open(root)
 	if err != nil {
 		return nil
 	}
 	defer dir.Close()
-	file, err := os.Open(s.path)
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
 	// Validate the open handles as well, including junctions replaced between polls.
 	if !s.validPath(handlePath(dir), handlePath(file)) {
 		return nil
@@ -217,5 +238,14 @@ func (r *sessionReader) read(home, key string) any {
 	if r.log.advance(file, info.Size(), s.id) != nil {
 		return nil
 	}
-	return r.log.usageStats
+	// The log needs its raw counter to identify repeated token_count events.
+	stats := r.log.usageStats
+	if stats.SessionTokens != nil {
+		tokens = max(tokens, *stats.SessionTokens)
+	}
+	if tokens > 0 {
+		r.tokens = tokens
+		stats.SessionTokens = &tokens
+	}
+	return stats
 }
