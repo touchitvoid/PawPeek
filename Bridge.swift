@@ -49,7 +49,8 @@ final class Bridge {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let images = String(decoding: try encoder.encode(art), as: UTF8.self)
-        let script = "(() => {\n" + code + "\nconst companionArt = \(images);\ninstallPulse(); return !!globalThis.pawPeek; })()"
+        let locales = String(decoding: try encoder.encode(translations), as: UTF8.self)
+        let script = "(() => {\n" + code + "\nconst meterLocales = \(locales);\nconst companionArt = \(images);\ninstallPulse(); return !!globalThis.pawPeek; })()"
         self.script = script
         return script
     }
@@ -87,7 +88,7 @@ final class Bridge {
         script = nil
     }
 
-    private func update(_ page: Page, status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
+    private func update(_ page: Page, status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
                         fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, upgrade: inout String?,
                         changed: inout Bool, retry: Bool = true) throws -> Bool {
         let now = Date()
@@ -106,7 +107,7 @@ final class Bridge {
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
         let fieldsJSON = String(decoding: try encoder.encode(fields), as: UTF8.self)
         let stylesJSON = String(decoding: try encoder.encode(styles), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON),\(stylesJSON),\(companionScale))"
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON),\(stylesJSON),\(companionScale),'\(language)')"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
         }
@@ -123,7 +124,7 @@ final class Bridge {
             page.nextLookup = .distantPast
             // Resolve the new thread immediately, bounded even during rapid navigation.
             if retry && !current.isEmpty && !fields.isEmpty {
-                return try update(page, status: status, theme: theme, trigger: trigger, companions: companions,
+                return try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
                                   fields: fields, styles: styles, companionScale: companionScale,
                                   upgrade: &upgrade, changed: &changed, retry: false)
             }
@@ -132,7 +133,7 @@ final class Bridge {
         return mounted
     }
 
-    func refresh(status: UpdateStatus?, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
+    func refresh(status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
                  fields: [MeterField], styles: [String: FieldStyle], companionScale: Int) throws -> (count: Int, upgrade: String?, changed: Bool) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
@@ -149,7 +150,7 @@ final class Bridge {
             do {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
-                if try update(page, status: status, theme: theme, trigger: trigger, companions: companions,
+                if try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
                               fields: fields, styles: styles, companionScale: companionScale,
                               upgrade: &upgrade, changed: &changed) { count += 1 }
                 retries[id] = nil

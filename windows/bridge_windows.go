@@ -47,7 +47,7 @@ type pipeBridge struct {
 
 func (t *installer) runClient(executable string, status func(string)) error {
 	if !filepath.IsAbs(executable) || len(filepath.VolumeName(executable)) != 2 || !strings.EqualFold(filepath.Ext(executable), ".exe") {
-		return errors.New("请选择本机上的 Codex 客户端")
+		return errors.New(tr("请选择本机上的 Codex 客户端"))
 	}
 	input, commands, err := os.Pipe()
 	if err != nil {
@@ -101,7 +101,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 	connected := false
 	previous := ""
 	for {
-		message := "已暂停显示"
+		message := ""
 		if t.enabled.Load() {
 			count, ok := b.refresh(t.home)
 			switch {
@@ -110,7 +110,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 			case count == 0:
 				message = "等待本地 Codex 对话"
 			default:
-				message = fmt.Sprintf("已内嵌到 %d 个对话窗口", count)
+				message = fmt.Sprintf(tr("已内嵌到 %d 个对话窗口"), count)
 			}
 			connected = connected || ok
 		} else {
@@ -137,7 +137,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 				waitErr = <-exited
 			}
 			if !connected && t.enabled.Load() {
-				return errors.New("未能接入，请先完全退出已打开的 Codex，再重新启动")
+				return errors.New(tr("未能接入，请先完全退出已打开的 Codex，再重新启动"))
 			}
 			return waitErr
 		case <-t.settingsChanged:
@@ -303,7 +303,7 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 			data = page.reader.read(home, page.key)
 		}
 		args, err := json.Marshal([]any{page.key, data, update,
-			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields, bar.styles, b.installer.companionScale.Load()})
+			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields, bar.styles, b.installer.companionScale.Load(), currentLanguage()})
 		var state struct {
 			Key     *string
 			Mounted bool

@@ -130,8 +130,8 @@ type styleEditor struct {
 }
 
 func (e *styleEditor) addControls(add func(string, string, uintptr, uintptr, uintptr, int, int, int, int) uintptr, title, bold, body, button uintptr) {
-	e.title = add("STATIC", "", 0, 0, title, 24, 18, 208, 34)
-	add("BUTTON", "恢复本项", button, resetStyleID, body, 236, 20, 108, 32)
+	e.title = add("STATIC", "", 0, 0, title, 24, 18, 320, 34)
+	add("BUTTON", "恢复本项", button, resetStyleID, body, 352, 444, 108, 32)
 	add("STATIC", "标签文字", 0, 0, bold, 24, 76, 90, 22)
 	const edit = 0x810080 // WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL
 	e.text = add("EDIT", "", edit, textID, body, 120, 74, 108, 26)
@@ -139,16 +139,12 @@ func (e *styleEditor) addControls(add func(string, string, uintptr, uintptr, uin
 	send.Call(e.text, 0xc5, 8, 0) // Four Unicode code points may use eight UTF-16 units.
 	add("BUTTON", "显示标签", button, showLabelID, body, 236, 70, 108, 32)
 	add("BUTTON", "数值加粗", button, boldID, body, 352, 70, 108, 32)
-	add("STATIC", "最多 4 个字符，留空使用默认标签。", 0, 0, body, 120, 108, 340, 22)
+	add("STATIC", "最多 4 个字符，留空使用默认标签。", 0, 0, body, 120, 104, 340, 40)
 	add("STATIC", "字段图标", 0, 0, bold, 24, 146, 90, 22)
 	const combo = 0x210003 // WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST
 	e.icon = add("COMBOBOX", "", combo, iconID, body, 120, 144, 188, 246)
-	add("STATIC", "大小", 0, 0, bold, 320, 146, 38, 22)
-	e.iconSize = add("COMBOBOX", "", combo, iconSizeID, body, 360, 144, 100, 246)
-	send.Call(e.iconSize, 0x143, 0, uintptr(unsafe.Pointer(wide("自动")))) // CB_ADDSTRING
-	for size := minIconSize; size <= maxIconSize; size++ {
-		send.Call(e.iconSize, 0x143, 0, uintptr(unsafe.Pointer(wide(strconv.Itoa(size)+" px"))))
-	}
+	add("STATIC", "大小", 0, 0, bold, 320, 146, 52, 22)
+	e.iconSize = add("COMBOBOX", "", combo, iconSizeID, body, 374, 144, 86, 246)
 	add("STATIC", "基础颜色", 0, 0, bold, 24, 192, 90, 22)
 	for i, name := range [...]string{"标签", "图标", "空值"} {
 		e.colors[labelColor+i] = add("BUTTON", name, button, colorID+labelColor+uintptr(i), body, 120+i*116, 186, 108, 32)
@@ -158,7 +154,7 @@ func (e *styleEditor) addControls(add func(string, string, uintptr, uintptr, uin
 	e.modes[0] = add("BUTTON", "按区间", button, rangeID, body, 236, 234, 108, 32)
 	e.modes[1] = add("BUTTON", "固定颜色", button, fixedID, body, 352, 234, 108, 32)
 	add("STATIC", "点击色块选择颜色，右键单击可恢复该颜色的主题默认值。", 0, 0, body, 24, 420, 436, 24)
-	add("STATIC", "修改即时生效，仅影响当前字段。", 0, 0, body, 24, 448, 436, 24)
+	add("STATIC", "修改即时生效，仅影响当前字段。", 0, 0, body, 24, 448, 320, 40)
 	first := len(e.controls)
 	add("STATIC", "区间阈值", 0, 0, bold, 24, 290, 90, 22)
 	e.low = add("EDIT", "", edit|0x2002, lowID, body, 120, 288, 68, 26) // ES_NUMBER | ES_RIGHT
@@ -172,7 +168,7 @@ func (e *styleEditor) addControls(add func(string, string, uintptr, uintptr, uin
 	for i := 0; i < 3; i++ {
 		e.colors[goodColor+i] = add("BUTTON", "", button, colorID+goodColor+uintptr(i), body, 120+i*116, 336, 108, 32)
 	}
-	e.hint = add("STATIC", "", 0, 0, body, 24, 380, 436, 24)
+	e.hint = add("STATIC", "", 0, 0, body, 24, 378, 436, 40)
 	e.ranges = e.controls[first:]
 }
 
@@ -182,22 +178,27 @@ func (t *installer) loadStyle() {
 	s := t.bar.Styles[field.Key]
 	e.loading = true // SetWindowText also sends EN_CHANGE.
 	defer func() { e.loading = false }()
-	setText(e.title, field.title+"样式")
+	setText(e.title, fmt.Sprintf(tr("%s样式"), tr(field.title)))
 	setText(e.text, s.Text)
 	contextField := field.Key == "context" || field.Key == "contextTokens"
 	send := user.NewProc("SendMessageW")
 	send.Call(e.icon, 0x14b, 0, 0) // CB_RESETCONTENT
-	icons := []string{"自动", "不显示图标"}
+	icons := []string{tr("自动"), tr("不显示图标")}
 	for i, name := range [...]string{"波形", "秒表", "缓存", "叠层", "对话框", "饼图", "上箭头", "下箭头"} {
 		if contextField && defaultFields[i].Key == "context" {
 			name = "进度环"
 		}
-		icons = append(icons, name+" · "+defaultFields[i].title)
+		icons = append(icons, tr(name)+" · "+tr(defaultFields[i].title))
 	}
 	for _, name := range icons {
 		send.Call(e.icon, 0x143, 0, uintptr(unsafe.Pointer(wide(name)))) // CB_ADDSTRING
 	}
 	send.Call(e.icon, 0x14e, uintptr(s.iconIndex()), 0) // CB_SETCURSEL
+	send.Call(e.iconSize, 0x14b, 0, 0)
+	send.Call(e.iconSize, 0x143, 0, uintptr(unsafe.Pointer(wide(tr("自动")))))
+	for size := minIconSize; size <= maxIconSize; size++ {
+		send.Call(e.iconSize, 0x143, 0, uintptr(unsafe.Pointer(wide(strconv.Itoa(size)+" px"))))
+	}
 	send.Call(e.iconSize, 0x14e, uintptr(max(0, s.IconSize-minIconSize+1)), 0)
 	t.updateIconControls()
 	low, high := s.thresholds(field.Key)
@@ -250,12 +251,12 @@ func (t *installer) updateIconControls() {
 
 func (e *styleEditor) updateRanges(key string, low, high int) {
 	if key == "cache" {
-		setText(e.hint, "按缓存命中率分档。")
+		setText(e.hint, tr("按缓存命中率分档。"))
 		setText(e.colors[goodColor], fmt.Sprintf("≥ %d%%", high))
 		setText(e.colors[warnColor], fmt.Sprintf("%d–<%d%%", low, high))
 		setText(e.colors[badColor], fmt.Sprintf("< %d%%", low))
 	} else {
-		setText(e.hint, "按上下文占用率分档。")
+		setText(e.hint, tr("按上下文占用率分档。"))
 		setText(e.colors[goodColor], fmt.Sprintf("< %d%%", low))
 		setText(e.colors[warnColor], fmt.Sprintf("%d–%d%%", low, high))
 		setText(e.colors[badColor], fmt.Sprintf("> %d%%", high))
@@ -294,7 +295,7 @@ func (t *installer) chooseColor(rgb uint32) (string, bool) {
 		return fmt.Sprintf("#%06X", bits.ReverseBytes32(choice.result)>>8), true
 	}
 	if code, _, _ := dialog.NewProc("CommDlgExtendedError").Call(); code != 0 {
-		showMessage(t.window, "无法打开颜色选择器。")
+		showMessage(t.window, tr("无法打开颜色选择器。"))
 	}
 	return "", false
 }
@@ -362,7 +363,7 @@ func (t *installer) changeStyle(id, notification uintptr) {
 			s.Low, _ = strconv.Atoi(read(e.low))
 			s.High, _ = strconv.Atoi(read(e.high))
 			if s.Low <= 0 || s.Low >= s.High || s.High >= 100 {
-				setText(e.hint, "请输入两个递增的整数（1–99），当前仍使用上一次有效的阈值。")
+				setText(e.hint, tr("请输入两个递增的整数（1–99），当前仍使用上一次有效的阈值。"))
 				return
 			}
 			e.updateRanges(key, s.Low, s.High)

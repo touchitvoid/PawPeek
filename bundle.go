@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 )
 
+//go:embed Locales.json
+var Locales string
+
 //go:embed InlineLayout.js
 var layout string
 
@@ -69,6 +72,6 @@ func Script() string {
 	}
 	images, _ := json.Marshal(art)
 	return "(() => {\n" + layout + "\n" + sparkline + "\n" + meter +
-		"\nconst companionArt = " + string(images) +
+		"\nconst meterLocales = " + Locales + ";\nconst companionArt = " + string(images) +
 		";\ninstallPulse(); return !!globalThis.pawPeek; })()"
 }

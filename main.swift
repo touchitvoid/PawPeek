@@ -8,9 +8,9 @@ enum PawPeekTheme: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return tr("跟随系统")
+        case .light: return tr("浅色")
+        case .dark: return tr("深色")
         }
     }
 
@@ -35,14 +35,14 @@ enum MeterField: String, CaseIterable, Encodable {
 
     var label: (title: String, text: String, sample: String) {
         switch self {
-        case .tps: return ("输出速度", "TPS", "46")
-        case .firstReplyMs: return ("首字延迟", "首字", "0.8s")
-        case .cache: return ("缓存命中率", "缓存", "99%")
-        case .sessionTokens: return ("累计用量", "已用", "2.4M")
-        case .contextTokens: return ("上下文用量", "上下文", "80k")
-        case .context: return ("上下文占用率", "上下文", "63%")
-        case .input: return ("输入量", "输入", "8k")
-        case .output: return ("输出量", "输出", "1k")
+        case .tps: return (tr("输出速度"), "TPS", "46")
+        case .firstReplyMs: return (tr("首字延迟"), tr("首字"), "0.8s")
+        case .cache: return (tr("缓存命中率"), tr("缓存"), "99%")
+        case .sessionTokens: return (tr("累计用量"), tr("已用"), "2.4M")
+        case .contextTokens: return (tr("上下文用量"), tr("上下文"), "80k")
+        case .context: return (tr("上下文占用率"), tr("上下文"), "63%")
+        case .input: return (tr("输入量"), tr("输入"), "8k")
+        case .output: return (tr("输出量"), tr("输出"), "1k")
         }
     }
 }
@@ -120,7 +120,7 @@ struct MeterSettings {
 enum DoubaoStyle: String {
     case doujie, seed
 
-    var title: String { self == .seed ? "Seed 娘" : "豆姐" }
+    var title: String { self == .seed ? tr("Seed 娘") : tr("豆姐") }
 }
 
 enum CompanionGroup: String, CaseIterable {
@@ -128,10 +128,10 @@ enum CompanionGroup: String, CaseIterable {
 
     var label: (title: String, count: Int) {
         switch self {
-        case .classic: return ("经典组", 5)
-        case .global: return ("海外组", 4)
-        case .china: return ("国模组", 7)
-        case .all: return ("全员", 11)
+        case .classic: return (tr("经典组"), 5)
+        case .global: return (tr("海外组"), 4)
+        case .china: return (tr("国模组"), 7)
+        case .all: return (tr("全员"), 11)
         }
     }
 
@@ -143,7 +143,7 @@ enum CompanionGroup: String, CaseIterable {
 }
 
 // The bit order is shared with the inline preview and Windows settings.
-let companionNames = ["Gemini", "GPT", "Claude", "Grok", "GLM", "DeepSeek", "Kimi", "Qwen", "豆包", "MiniMax", "MiMo"]
+var companionNames: [String] { ["Gemini", "GPT", "Claude", "Grok", "GLM", "DeepSeek", "Kimi", "Qwen", tr("豆包"), "MiniMax", "MiMo"] }
 
 let companionScales = 75...125
 
@@ -210,6 +210,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             refresh()
         }
     }
+    @Published var language = savedLanguage {
+        didSet {
+            UserDefaults.standard.set(language, forKey: "language")
+            currentLanguage = language == "system" ? systemLanguage : language
+            window?.title = tr("趴趴喵 · PawPeek")
+            refresh()
+        }
+    }
     @Published var theme = PawPeekTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system {
         didSet {
             UserDefaults.standard.set(theme.rawValue, forKey: "theme")
@@ -223,6 +231,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @Published private var running = false
     @Published private(set) var loginReady = false
     @Published private var message = ""
+    @Published private var connectedWindows = 0
     private var window: NSWindow?
     @MainActor private lazy var updates = UpdateChecker(controller: self)
     private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .utility)
@@ -259,23 +268,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 
     var actionTitle: String {
-        if busy { return "正在处理…" }
-        if installed && !loginReady { return "打开登录项设置" }
-        guard clientURL != nil else { return "重新检测 Codex" }
-        if !installed { return "安装到 Codex" }
-        if bridge != nil { return enabled ? "隐藏全部" : "显示全部" }
-        return running ? "重启并接入 Codex" : "打开 Codex"
+        if busy { return tr("正在处理…") }
+        if installed && !loginReady { return tr("打开登录项设置") }
+        guard clientURL != nil else { return tr("重新检测 Codex") }
+        if !installed { return tr("安装到 Codex") }
+        if bridge != nil { return enabled ? tr("隐藏全部") : tr("显示全部") }
+        return running ? tr("重启并接入 Codex") : tr("打开 Codex")
     }
 
     var detail: String {
-        if !message.isEmpty { return message }
-        if installed && !loginReady { return "请在系统设置的登录项中允许 PawPeek，以便下次登录时自动接入。" }
-        guard clientURL != nil else { return "请先将 Codex 或 ChatGPT 放入「应用程序」，再重新检测。" }
+        if !message.isEmpty { return tr(message).replacingOccurrences(of: "{n}", with: String(connectedWindows)) }
+        if installed && !loginReady { return tr("请在系统设置的登录项中允许 PawPeek，以便下次登录时自动接入。") }
+        guard clientURL != nil else { return tr("请先将 Codex 或 ChatGPT 放入「应用程序」，再重新检测。") }
         if !installed {
-            return "安装会添加 PawPeek 登录项，不会中断当前对话。\n以后从 Dock 启动 Codex 时，客户端会自动重开一次。"
+            return tr("安装会添加 PawPeek 登录项，不会中断当前对话。\n以后从 Dock 启动 Codex 时，客户端会自动重开一次。")
         }
-        if running { return "当前客户端尚未接入。可以等任务结束后重启，或下次打开时自动接入。" }
-        return "下次打开 Codex 时自动接入。关掉这个窗口后，重新打开 PawPeek 即可管理或卸载。"
+        if running { return tr("当前客户端尚未接入。可以等任务结束后重启，或下次打开时自动接入。") }
+        return tr("下次打开 Codex 时自动接入。关掉这个窗口后，重新打开 PawPeek 即可管理或卸载。")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -320,13 +329,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             guard art.count == companionFiles.count,
                   let icon = Bundle.main.url(forResource: "PawPeek", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) else {
                 let alert = NSAlert()
-                alert.messageText = "缺少 PawPeek 图标或插画，请重新安装。"
+                alert.messageText = tr("缺少 PawPeek 图标或插画，请重新安装。")
                 alert.runModal()
                 return
             }
             let panel = NSWindow(contentViewController: NSHostingController(rootView:
                 InstallerView(controller: self, updates: updates, icon: icon, companions: art)))
-            panel.title = "趴趴喵 · PawPeek"
+            panel.title = tr("趴趴喵 · PawPeek")
             panel.styleMask = [.titled, .closable, .miniaturizable]
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
@@ -412,10 +421,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             }
         } else if let client = clients.first {
             let alert = NSAlert()
-            alert.messageText = "重启客户端并接入 PawPeek？"
-            alert.informativeText = "正在运行的任务可能中断。你也可以等任务完成后再打开客户端。"
-            alert.addButton(withTitle: "重启并接入")
-            alert.addButton(withTitle: "取消")
+            alert.messageText = tr("重启客户端并接入 PawPeek？")
+            alert.informativeText = tr("正在运行的任务可能中断。你也可以等任务完成后再打开客户端。")
+            alert.addButton(withTitle: tr("重启并接入"))
+            alert.addButton(withTitle: tr("取消"))
             if alert.runModal() == .alertFirstButtonReturn { startClient(replacing: client) }
         } else {
             startClient(replacing: nil)
@@ -630,17 +639,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         // Codex can override its own appearance independently of the system.
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
         let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
+        let locale = currentLanguage
         let trigger = popupTrigger
         let companions = companionSelection
         let scale = companionScale
         let fields = meter.visible
         let styles = meter.visibleStyles
         worker.async {
-            let result = try? bridge.refresh(status: status, theme: theme, trigger: trigger, companions: companions,
+            let result = try? bridge.refresh(status: status, language: locale, theme: theme, trigger: trigger, companions: companions,
                                              fields: fields, styles: styles, companionScale: scale)
             let message: String
             if let count = result?.count {
-                message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 \(count) 个对话窗口"
+                message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 {n} 个对话窗口"
             } else {
                 message = "连接中断，正在重试"
             }
@@ -654,7 +664,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
                 let downloading = self.updates.download != nil && !fields.isEmpty
                 let interval = max(self.retryDelay, downloading || (active && now < self.fastUntil) ? 0.5 : (active ? 2 : 5))
-                let current = trigger == self.popupTrigger && companions == self.companionSelection
+                let current = locale == currentLanguage && trigger == self.popupTrigger && companions == self.companionSelection
                     && scale == self.companionScale
                     && fields == self.meter.visible && styles == self.meter.visibleStyles
                 let delay = current ? interval : 0
@@ -663,6 +673,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 }
                 timer.tolerance = delay * 0.1
                 self.refreshTimer = timer
+                if let count = result?.count, self.connectedWindows != count { self.connectedWindows = count }
                 if self.message != message {
                     self.message = message
                     self.log.notice("\(message, privacy: .public)")
@@ -680,6 +691,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
 if CommandLine.arguments.contains("--self-check") {
     let bundle = Bundle.main
     guard bundle.bundleIdentifier == "io.github.touchitvoid.pawpeek",
+          languageOptions.dropFirst(2).allSatisfy({ translations[$0.code]?["语言"] != nil }),
           let dir = bundle.resourceURL,
           let layout = try? String(contentsOf: dir.appendingPathComponent("InlineLayout.js"), encoding: .utf8),
           layout.contains("globalThis.pawPeek ="),

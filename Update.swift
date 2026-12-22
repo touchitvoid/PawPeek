@@ -26,7 +26,8 @@ struct UpdateDownload {
 }
 
 @MainActor final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUserDriver {
-    @Published private(set) var title = "检查更新"
+    @Published private var titleKey = "检查更新"
+    var title: String { tr(titleKey).replacingOccurrences(of: "{version}", with: latest ?? "") }
     @Published private(set) var busy = false
     @Published private(set) var checkingSince: Date?
     @Published private(set) var download: UpdateDownload?
@@ -70,7 +71,7 @@ struct UpdateDownload {
     func checkNow() {
         guard available, !busy else { return }
         if let startupError {
-            Task { await notice("无法启动更新服务", detail: startupError.localizedDescription) }
+            Task { await notice(tr("无法启动更新服务"), detail: startupError.localizedDescription) }
         } else if pending != nil {
             offerInstall()
         } else if updater.canCheckForUpdates {
@@ -91,7 +92,7 @@ struct UpdateDownload {
         download = nil
         busy = false
         checkingSince = nil
-        title = latest.map { "下载新版 v\($0)…" } ?? "检查更新"
+        titleKey = latest == nil ? "检查更新" : "下载新版 v{version}…"
     }
 
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
@@ -100,7 +101,7 @@ struct UpdateDownload {
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
         checkingSince = Date()
-        title = "检查中…"
+        titleKey = "检查中…"
     }
 
     func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState,
@@ -125,7 +126,7 @@ struct UpdateDownload {
         checkingSince = nil
         latest = nil
         Task {
-            await notice("已是最新版本 \(version)")
+            await notice(tr("已是最新版本 {version}").replacingOccurrences(of: "{version}", with: version))
             acknowledgement()
         }
     }
@@ -140,9 +141,9 @@ struct UpdateDownload {
         controller?.cancelUpdateRelaunch()
         Task {
             let detail = feedError
-                ? "暂时无法获取签名更新清单。请检查网络，或等待 GitHub 发布支持 Sparkle 的版本。当前版本为 \(version)。"
+                ? tr("暂时无法获取签名更新清单。请检查网络，或等待 GitHub 发布支持 Sparkle 的版本。当前版本为 {version}。").replacingOccurrences(of: "{version}", with: version)
                 : error.localizedDescription
-            await notice("未能完成更新", detail: detail)
+            await notice(tr("未能完成更新"), detail: detail)
             acknowledgement()
         }
     }
@@ -170,7 +171,7 @@ struct UpdateDownload {
 
     func showDownloadDidStartExtractingUpdate() {
         download = nil
-        title = "正在验证更新…"
+        titleKey = "正在验证更新…"
     }
     func showExtractionReceivedProgress(_ progress: Double) {}
 
@@ -184,7 +185,7 @@ struct UpdateDownload {
         guard let controller, let latest else { return }
         busy = true
         afterExit = false
-        title = "重启并更新"
+        titleKey = "重启并更新"
         Task {
             let pid = controller.attachedPID
             let choice = await confirmInstall(version: latest, connected: pid != nil, installed: controller.installed)
@@ -196,7 +197,7 @@ struct UpdateDownload {
                 await install(clientPID: nil)
             case .afterExit:
                 afterExit = true
-                title = "等待退出"
+                titleKey = "等待退出"
                 busy = false
             case .later:
                 busy = false
@@ -214,21 +215,21 @@ struct UpdateDownload {
     private func install(clientPID: pid_t?) async {
         guard let controller, let latest, pending != nil else { return }
         afterExit = false
-        title = clientPID == nil ? "正在安装…" : "等待 Codex 退出…"
+        titleKey = clientPID == nil ? "正在安装…" : "等待 Codex 退出…"
         guard await controller.prepareForUpdate(version: latest, clientPID: clientPID) else {
-            title = "重启并更新"
-            await notice("未能重启", detail: "请正常退出 Codex 后再试。不会强制结束正在运行的任务。")
+            titleKey = "重启并更新"
+            await notice(tr("未能重启"), detail: tr("请正常退出 Codex 后再试。不会强制结束正在运行的任务。"))
             busy = false
             return
         }
         guard let reply = pending else { controller.cancelUpdateRelaunch(); return }
         pending = nil
-        title = "正在安装…"
+        titleKey = "正在安装…"
         reply(.install)
     }
 
     func showInstallingUpdate(withApplicationTerminated terminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
-        title = "正在安装…"
+        titleKey = "正在安装…"
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {

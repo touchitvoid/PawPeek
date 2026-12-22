@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -32,13 +33,13 @@ function RetryFileAccess([scriptblock]$operation) {
 function CheckPackage($path) {
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha -or
         (Get-Content -LiteralPath $path -Stream Zone.Identifier -Raw) -notmatch '(?m)^ZoneId=3\r?$') {
-        throw '更新文件或下载来源标记已改变。'
+        throw 'packageChanged'
     }
 }
 function InstallPackage {
     RetryFileAccess {
         if ([IO.File]::Exists($backup) -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $original) {
-            throw '原程序已被替换，更新已取消。'
+            throw 'originalChanged'
         }
         CheckPackage $next
         [IO.File]::Replace($next, $target, $backup)
@@ -47,11 +48,11 @@ function InstallPackage {
 function RestorePackage {
     RetryFileAccess {
         if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne $original) {
-            throw '原程序备份校验失败。'
+            throw 'backupFailed'
         }
         if ([IO.File]::Exists($target)) {
             if (!$replaced -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sha) {
-                throw '目标文件已改变。'
+                throw 'targetChanged'
             }
             [IO.File]::Replace($backup, $target, $next)
         } else {
@@ -74,11 +75,12 @@ $commit = $false
 
 try {
     if ([Console]::In.ReadLine() -ne 'prepare') { return }
+    $messages = ConvertFrom-Json -InputObject $env:PAWPEEK_MESSAGES
     Add-Type -AssemblyName System.Windows.Forms
     $parent = [Diagnostics.Process]::GetProcessById([int]$env:PAWPEEK_PID)
     $null = $parent.Handle
-    if ($parent.MainModule.FileName -ne $target) { throw '无法确认原程序。' }
-    Remove-Item Env:PAWPEEK_EXE,Env:PAWPEEK_NEXT,Env:PAWPEEK_SHA,Env:PAWPEEK_PID
+    if ($parent.MainModule.FileName -ne $target) { throw $messages.unknownApp }
+    Remove-Item Env:PAWPEEK_EXE,Env:PAWPEEK_NEXT,Env:PAWPEEK_SHA,Env:PAWPEEK_PID,Env:PAWPEEK_MESSAGES
     $original = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
     RetryFileAccess { CheckPackage $next }
     [Console]::Out.WriteLine('READY')
@@ -86,7 +88,7 @@ try {
     $mode = [Console]::In.ReadLine()
     if ($mode -notin 'restart','reconnect') { return }
     $commit = $true
-    if (!$parent.WaitForExit(30000)) { throw '原程序仍在运行，更新已取消。' }
+    if (!$parent.WaitForExit(30000)) { throw $messages.stillRunning }
     InstallPackage
     $replaced = $true
     RetryFileAccess { CheckPackage $target }
@@ -95,26 +97,29 @@ try {
     $info.UseShellExecute = $true
     if ($mode -eq 'reconnect') { $info.Arguments = '--launch-codex' }
     $app = [Diagnostics.Process]::Start($info)
-    if (!$app -or $app.WaitForExit(2000)) { throw '新版未能正常启动。' }
+    if (!$app -or $app.WaitForExit(2000)) { throw $messages.startFailed }
     $replaced = $false
     Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
 } catch {
     $reason = $_.Exception.Message
     if ($commit) {
+        if ($reason -in 'packageChanged','originalChanged','backupFailed','targetChanged') {
+            $reason = $messages.$reason
+        }
         try {
             if ($replaced -or (![IO.File]::Exists($target) -and [IO.File]::Exists($backup))) {
                 RestorePackage
-                $reason += ' 已恢复旧版。'
+                $reason += ' ' + $messages.restored
             }
         } catch {
-            $reason += [Environment]::NewLine + '无法自动恢复，请检查备份：' + $backup
+            $reason += [Environment]::NewLine + $messages.checkBackup + ' ' + $backup
         }
         if ($mode -eq 'reconnect') {
-            $reason += [Environment]::NewLine + '请在恢复后从「Codex (PawPeek)」手动打开客户端。'
+            $reason += [Environment]::NewLine + $messages.reconnect
         } else {
-            $reason += [Environment]::NewLine + '请手动重新打开 PawPeek。'
+            $reason += [Environment]::NewLine + $messages.reopen
         }
-        [void][Windows.Forms.MessageBox]::Show($reason, 'PawPeek 更新失败')
+        [void][Windows.Forms.MessageBox]::Show($reason, $messages.title)
     }
 } finally {
     Remove-Item -LiteralPath $next -ErrorAction SilentlyContinue
@@ -127,12 +132,12 @@ try {
 func (u *downloadedUpdate) prepare() (io.WriteCloser, error) {
 	target, err := os.Executable()
 	if err != nil || !fixedDrive(target) || !localExecutable(target) || !strings.EqualFold(filepath.Ext(target), ".exe") {
-		return nil, errors.New("请从本机固定目录启动 PawPeek 后再更新。")
+		return nil, errors.New(tr("请从本机固定目录启动 PawPeek 后再更新。"))
 	}
 	var system [260]uint16
 	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&system[0])), uintptr(len(system)))
 	if n == 0 || n >= uintptr(len(system)) {
-		return nil, errors.New("无法定位系统更新组件。")
+		return nil, errors.New(tr("无法定位系统更新组件。"))
 	}
 	src, err := os.Open(u.path)
 	if err != nil {
@@ -158,13 +163,29 @@ func (u *downloadedUpdate) prepare() (io.WriteCloser, error) {
 
 func (u *downloadedUpdate) startHelper(target, next, system string) (io.WriteCloser, error) {
 	if err := markDownload(next); err != nil {
-		return nil, errors.New("安装目录无法保留 Windows 下载来源标记。")
+		return nil, errors.New(tr("安装目录无法保留 Windows 下载来源标记。"))
 	}
 	exe := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
 	cmd := exec.Command(exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", replaceAndRestart)
 	cmd.Dir = system
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	// Pass translations as data, never as part of the PowerShell command.
+	messages, _ := json.Marshal(map[string]string{
+		"packageChanged":  tr("更新文件或下载来源标记已改变。"),
+		"originalChanged": tr("原程序已被替换，更新已取消。"),
+		"backupFailed":    tr("原程序备份校验失败。"),
+		"targetChanged":   tr("目标文件已改变。"),
+		"unknownApp":      tr("无法确认原程序。"),
+		"stillRunning":    tr("原程序仍在运行，更新已取消。"),
+		"startFailed":     tr("新版未能正常启动。"),
+		"restored":        tr("已恢复旧版。"),
+		"checkBackup":     tr("无法自动恢复，请检查备份："),
+		"reconnect":       tr("请在恢复后从「Codex (PawPeek)」手动打开客户端。"),
+		"reopen":          tr("请手动重新打开 PawPeek。"),
+		"title":           tr("PawPeek 更新失败"),
+	})
 	cmd.Env = append(os.Environ(), "PAWPEEK_EXE="+target, "PAWPEEK_NEXT="+next,
+		"PAWPEEK_MESSAGES="+string(messages),
 		"PAWPEEK_SHA="+strings.TrimPrefix(u.asset.Digest, "sha256:"), "PAWPEEK_PID="+strconv.Itoa(os.Getpid()))
 	permit, err := cmd.StdinPipe()
 	if err != nil {
@@ -199,7 +220,7 @@ func (u *downloadedUpdate) startHelper(target, next, system string) (io.WriteClo
 	case <-time.After(20 * time.Second):
 	}
 	permit.Close()
-	return nil, errors.New("未能启动更新助手，请检查系统是否允许使用 Windows PowerShell。")
+	return nil, errors.New(tr("未能启动更新助手，请检查系统是否允许使用 Windows PowerShell。"))
 }
 
 // Ask only the connected client's visible top-level Electron windows to close.
@@ -227,17 +248,17 @@ func requestClientClose(pid uint32) {
 func (t *installer) askUpdate() {
 	t.show()
 	t.afterExit = false
-	message := "新版已下载并通过校验。现在重启 PawPeek 完成更新？\n选择「否」可以稍后更新。"
+	message := tr("新版已下载并通过校验。现在重启 PawPeek 完成更新？\n选择「否」可以稍后更新。")
 	flags := uintptr(0x124) // MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
 	attached := t.running && t.installed
 	if attached {
-		message = "新版已下载并通过校验。现在重启并更新？\n\n是：请求正常退出 Codex，更新后重新接入。运行中的任务可能中断。\n否：等你退出 Codex 后自动更新，不重新打开 Codex。\n取消：稍后再决定。"
+		message = tr("新版已下载并通过校验。现在重启并更新？\n\n是：请求正常退出 Codex，更新后重新接入。运行中的任务可能中断。\n否：等你退出 Codex 后自动更新，不重新打开 Codex。\n取消：稍后再决定。")
 		flags = 0x223 // MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3
 	} else if t.running {
-		message = "Codex 仍在运行。是否等你退出客户端后自动更新 PawPeek？"
+		message = tr("Codex 仍在运行。是否等你退出客户端后自动更新 PawPeek？")
 	}
 	choice, _, _ := user.NewProc("MessageBoxW").Call(t.window, uintptr(unsafe.Pointer(wide(message))),
-		uintptr(unsafe.Pointer(wide("PawPeek · 重启并更新"))), flags)
+		uintptr(unsafe.Pointer(wide(tr("PawPeek · 重启并更新")))), flags)
 	if attached && choice == 6 {
 		t.applyUpdate(t.running)
 		return
@@ -272,11 +293,11 @@ func (t *installer) applyUpdate(reconnect bool) {
 				return
 			}
 			if !reconnect {
-				t.updateFailed(errors.New("客户端已重新打开，请稍后重试。"))
+				t.updateFailed(errors.New(tr("客户端已重新打开，请稍后重试。")))
 				return
 			}
 			if ok, _, _ := user.NewProc("SetTimer").Call(t.window, exitTimer, 60000, 0); ok == 0 {
-				t.updateFailed(errors.New("无法等待 Codex 退出。"))
+				t.updateFailed(errors.New(tr("无法等待 Codex 退出。")))
 				return
 			}
 			t.closeRequested.Store(true)
@@ -288,12 +309,12 @@ func (t *installer) applyUpdate(reconnect bool) {
 func (t *installer) updateFailed(err error) {
 	user.NewProc("KillTimer").Call(t.window, exitTimer)
 	t.closeRequested.Store(false)
-	message := "更新未完成。\n" + err.Error()
+	message := tr("更新未完成。") + "\n" + updateErrorText(err)
 	if t.permit != nil {
 		t.permit.Close()
 		t.permit = nil
 		if !t.running && t.installed {
-			message += "\n如需重新接入，请手动点击「打开 Codex」。"
+			message += "\n" + tr("如需重新接入，请手动点击「打开 Codex」。")
 		}
 	}
 	t.applying = false

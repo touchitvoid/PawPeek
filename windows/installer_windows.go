@@ -46,7 +46,7 @@ func commonDialog(window uintptr) *syscall.LazyDLL {
 	var system [260]uint16
 	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&system[0])), uintptr(len(system)))
 	if n == 0 || n >= uintptr(len(system)) {
-		showMessage(window, "无法定位系统选择器。")
+		showMessage(window, tr("无法定位系统选择器。"))
 		return nil
 	}
 	return syscall.NewLazyDLL(filepath.Join(syscall.UTF16ToString(system[:n]), "comdlg32.dll"))
@@ -75,7 +75,7 @@ func chooseClient(window uintptr) string {
 	}
 	var path [32768]uint16
 	filter := utf16.Encode([]rune("Codex / ChatGPT\x00Codex.exe;ChatGPT.exe\x00\x00"))
-	title, _ := syscall.UTF16PtrFromString("选择 Codex 或 ChatGPT 桌面客户端")
+	title, _ := syscall.UTF16PtrFromString(tr("选择 Codex 或 ChatGPT 桌面客户端"))
 	settings := openFileName{owner: window, filter: &filter[0], file: &path[0], maxFile: uint32(len(path)), title: title,
 		flags: 0x0208180c} // Explorer, existing file and path, no recent item or current-directory change.
 	settings.size = uint32(unsafe.Sizeof(settings))
@@ -83,7 +83,7 @@ func chooseClient(window uintptr) string {
 		return syscall.UTF16ToString(path[:])
 	}
 	if code, _, _ := dialog.NewProc("CommDlgExtendedError").Call(); code != 0 {
-		showMessage(window, "无法打开文件选择器。")
+		showMessage(window, tr("无法打开文件选择器。"))
 	}
 	return ""
 }
@@ -116,6 +116,7 @@ const (
 	droolID        = 161 // consecutive IDs in companionNames order
 	scaleID        = 180
 	resetScaleID   = 181
+	languageID     = 182
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
@@ -148,7 +149,8 @@ type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
 	layoutUpdate                                               func(bool)
 	picker, barToggle, fieldsButton, fieldSummary              uintptr
-	scalePicker                                                uintptr
+	scalePicker, languagePicker, subtitle                      uintptr
+	labels                                                     map[uintptr]string
 	groupButtons                                               [len(companionGroups)]uintptr
 	droolButtons                                               [len(companionNames)]uintptr
 	mainControls, pickerControls, fieldControls                []uintptr
@@ -248,19 +250,20 @@ func (t *installer) applyCompanions() {
 	}
 	changed := t.companions.Load() != art
 	t.companions.Store(art)
-	title := companionGroups[t.companionGroup].title
+	title := tr(companionGroups[t.companionGroup].title)
 	if t.companionGroup >= chinaID-classicID {
-		title += " · " + [...]string{"豆姐", "Seed 娘"}[t.doubaoStyle]
+		title += " · " + tr([...]string{"豆姐", "Seed 娘"}[t.doubaoStyle])
 	}
-	setText(t.picker, title+"    预览与选择…")
+	setText(t.picker, title+"    "+tr("预览与选择…"))
 	for i, group := range companionGroups {
 		mark := "○  "
 		if uint32(i) == t.companionGroup {
 			mark = "●  "
 		}
-		setText(t.groupButtons[i], mark+group.title)
+		setText(t.groupButtons[i], mark+tr(group.title))
 	}
 	for i, name := range companionNames {
+		name = tr(name)
 		if t.droolMask&(1<<i) != 0 {
 			name = "√ " + name
 		}
@@ -353,7 +356,7 @@ func (t *installer) setDroolMask(mask uint32) {
 	t.droolMask = mask
 	t.applyCompanions()
 	if !writeSetting("DroolMask", mask) {
-		showMessage(t.window, "无法保存流口水设置，仅本次生效。")
+		showMessage(t.window, tr("无法保存流口水设置，仅本次生效。"))
 	}
 }
 
@@ -368,7 +371,7 @@ func (t *installer) showPicker(id uintptr) {
 			t.previews, err = companionPreviews(t.previewSize, bundle.CompanionArt)
 		}
 		if err != nil {
-			showMessage(t.window, "无法读取 AI 娘预览图，请重新安装 PawPeek。")
+			showMessage(t.window, tr("无法读取 AI 娘预览图，请重新安装 PawPeek。"))
 			return
 		}
 	}
@@ -423,7 +426,7 @@ func runInstaller(home string, launch bool) error {
 	user.NewProc("SetProcessDPIAware").Call()
 	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 2) // COINIT_APARTMENTTHREADED
 	if int32(hr) < 0 {
-		return errors.New("无法初始化 Windows 桌面组件。")
+		return errors.New(tr("无法初始化 Windows 桌面组件。"))
 	}
 	defer ole.NewProc("CoUninitialize").Call()
 
@@ -431,7 +434,8 @@ func runInstaller(home string, launch bool) error {
 	if err != nil {
 		return err
 	}
-	t := &installer{home: home, shortcut: path, dispatch: make(chan func(), 8), settingsChanged: make(chan struct{}, 1)}
+	t := &installer{home: home, shortcut: path, labels: make(map[uintptr]string),
+		dispatch: make(chan func(), 8), settingsChanged: make(chan struct{}, 1)}
 	t.theme = readSetting(settingsKey, "Theme", 0)
 	if t.theme > darkID-systemID {
 		t.theme = 0
@@ -454,7 +458,7 @@ func runInstaller(home string, launch bool) error {
 	t.bar = readDataBar()
 	t.darkBrush, _, _ = gdi.NewProc("CreateSolidBrush").Call(darkBackground)
 	if t.darkBrush == 0 {
-		return errors.New("无法创建窗口画刷。")
+		return errors.New(tr("无法创建窗口画刷。"))
 	}
 	defer gdi.NewProc("DeleteObject").Call(t.darkBrush)
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
@@ -462,7 +466,7 @@ func runInstaller(home string, launch bool) error {
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
 	class := windowClass{proc: syscall.NewCallback(t.windowProc), instance: instance, name: wide(windowName), icon: icon, cursor: cursor, background: 6}
 	if atom, _, _ := user.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return errors.New("无法注册安装窗口。")
+		return errors.New(tr("无法注册安装窗口。"))
 	}
 
 	const style = 0x00ca0000 // caption, system menu, minimize
@@ -486,7 +490,7 @@ func runInstaller(home string, launch bool) error {
 	t.window, _, _ = create.Call(0, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(wide("PawPeek"))),
 		style, x, y, width, height, 0, 0, instance, 0)
 	if t.window == 0 {
-		return errors.New("无法创建安装窗口。")
+		return errors.New(tr("无法创建安装窗口。"))
 	}
 
 	font := func(size int, weight uintptr) uintptr {
@@ -505,12 +509,15 @@ func runInstaller(home string, launch bool) error {
 		if controls == &t.mainControls {
 			flags |= 0x10000000 // WS_VISIBLE
 		}
-		handle, _, _ := create.Call(0, uintptr(unsafe.Pointer(wide(kind))), uintptr(unsafe.Pointer(wide(label))),
+		handle, _, _ := create.Call(0, uintptr(unsafe.Pointer(wide(kind))), 0,
 			0x40000000|flags, scale(x), scale(y), scale(w), scale(h), t.window, id, instance, 0)
 		if handle == 0 {
 			failed = true
 		}
 		user.NewProc("SendMessageW").Call(handle, 0x30, face, 0) // WM_SETFONT
+		if label != "" {
+			t.labels[handle] = label
+		}
 		*controls = append(*controls, handle)
 		return handle
 	}
@@ -520,43 +527,45 @@ func runInstaller(home string, launch bool) error {
 	defer user.NewProc("DestroyIcon").Call(bigIcon)
 	user.NewProc("SendMessageW").Call(logo, 0x170, bigIcon, 0) // STM_SETICON
 	add("STATIC", "PawPeek", 0, 0, title, 94, 18, 220, 34)
-	add("STATIC", "趴趴喵 · Codex 用量栏   v"+version, 0, 0, body, 95, 53, 220, 22)
-	t.update = add("BUTTON", "检查更新", button, updateID, body, 352, 32, 108, 32)
+	t.subtitle = add("STATIC", "", 0, 0, body, 95, 53, 220, 22)
+	t.update = add("BUTTON", "", button, updateID, body, 318, 32, 142, 32)
 	t.layoutUpdate = func(downloading bool) {
-		x, y, w, h, face := 352, 32, 108, 32, body
+		y, h, face := 32, 32, body
 		if downloading {
-			x, y, w, h, face = 318, 18, 142, 58, caption
+			y, h, face = 18, 58, caption
 		}
 		user.NewProc("SendMessageW").Call(t.update, 0x30, face, 0) // WM_SETFONT
-		user.NewProc("MoveWindow").Call(t.update, scale(x), scale(y), scale(w), scale(h), 1)
+		user.NewProc("MoveWindow").Call(t.update, scale(318), scale(y), scale(142), scale(h), 1)
 	}
-	add("STATIC", "", 0x10, 0, body, 24, 94, 436, 2)
-	add("STATIC", "Codex 客户端", 0, 0, bold, 24, 112, 300, 22)
-	t.path = add("STATIC", "", 0x8080, 0, body, 24, 138, 310, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
-	t.choose = add("BUTTON", "选择客户端…", button, chooseID, body, 352, 120, 108, 32)
-	add("STATIC", "主题", 0, 0, bold, 24, 182, 80, 22)
-	add("BUTTON", "跟随系统", button, systemID, body, 120, 176, 124, 32)
-	add("BUTTON", "浅色", button, lightID, body, 252, 176, 100, 32)
-	add("BUTTON", "深色", button, darkID, body, 360, 176, 100, 32)
-	add("STATIC", "显示数据栏", 0, 0, bold, 24, 226, 90, 22)
-	t.barToggle = add("BUTTON", "", button, barID, body, 120, 220, 166, 32)
-	t.fieldsButton = add("BUTTON", "", button, fieldsID, body, 294, 220, 166, 32)
-	add("STATIC", "数据弹窗", 0, 0, bold, 24, 270, 80, 22)
-	add("BUTTON", "悬浮显示", button, hoverID, body, 120, 264, 166, 32)
-	add("BUTTON", "点击显示", button, clickID, body, 294, 264, 166, 32)
-	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 314, 80, 22)
-	t.picker = add("BUTTON", "", button, pickerID, body, 120, 308, 340, 32)
+	add("STATIC", "", 0x10, 0, body, 24, 84, 436, 2)
+	add("STATIC", "Codex 客户端", 0, 0, bold, 24, 94, 286, 22)
+	t.path = add("STATIC", "", 0x8080, 0, body, 24, 116, 286, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
+	t.choose = add("BUTTON", "选择客户端…", button, chooseID, body, 318, 100, 142, 32)
+	add("STATIC", "语言", 0, 0, bold, 24, 154, 112, 22)
+	t.languagePicker = add("COMBOBOX", "", 0x210003, languageID, body, 140, 152, 320, 246)
+	add("STATIC", "主题", 0, 0, bold, 24, 191, 112, 22)
+	add("BUTTON", "跟随系统", button, systemID, body, 140, 185, 112, 32)
+	add("BUTTON", "浅色", button, lightID, body, 260, 185, 96, 32)
+	add("BUTTON", "深色", button, darkID, body, 364, 185, 96, 32)
+	add("STATIC", "显示数据栏", 0, 0, bold, 24, 228, 112, 22)
+	t.barToggle = add("BUTTON", "", button, barID, body, 140, 222, 156, 32)
+	t.fieldsButton = add("BUTTON", "", button, fieldsID, body, 304, 222, 156, 32)
+	add("STATIC", "数据弹窗", 0, 0, bold, 24, 265, 112, 22)
+	add("BUTTON", "悬浮显示", button, hoverID, body, 140, 259, 156, 32)
+	add("BUTTON", "点击显示", button, clickID, body, 304, 259, 156, 32)
+	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 302, 112, 22)
+	t.picker = add("BUTTON", "", button, pickerID, body, 140, 296, 320, 32)
 	t.pickerIcon, _ = companionIcon(int(scale(28)))
-	t.status = add("STATIC", "", 0, 0, bold, 24, 362, 436, 23)
-	t.hint = add("STATIC", "", 0, 0, body, 24, 389, 436, 38)
-	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 428, 134, 38)
-	t.action = add("BUTTON", "", button, actionID, bold, 300, 428, 160, 38)
+	t.status = add("STATIC", "", 0, 0, bold, 24, 336, 436, 23)
+	t.hint = add("STATIC", "", 0, 0, body, 24, 362, 436, 60)
+	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 428, 190, 38)
+	t.action = add("BUTTON", "", button, actionID, bold, 270, 428, 190, 38)
 
 	controls = &t.pickerControls
 	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 240, 34)
 	done := add("BUTTON", "完成", button, doneID, body, 352, 16, 108, 32)
-	add("STATIC", "AI 娘大小", 0, 0, bold, 24, 60, 90, 22)
-	t.scalePicker = add("COMBOBOX", "", 0x210003, scaleID, body, 120, 58, 224, 246)
+	add("STATIC", "AI 娘大小", 0, 0, bold, 24, 60, 112, 22)
+	t.scalePicker = add("COMBOBOX", "", 0x210003, scaleID, body, 140, 58, 204, 246)
 	send := user.NewProc("SendMessageW")
 	for value := minCompanionScale; value <= maxCompanionScale; value += companionScaleStep {
 		send.Call(t.scalePicker, 0x143, 0, uintptr(unsafe.Pointer(wide(strconv.Itoa(value)+"%")))) // CB_ADDSTRING
@@ -567,9 +576,9 @@ func runInstaller(home string, launch bool) error {
 	for i := range companionGroups {
 		t.groupButtons[i] = add("BUTTON", "", button, classicID+uintptr(i), body, 24, 92+56*i, 436, 50)
 	}
-	add("STATIC", "豆包形象", 0, 0, bold, 24, 324, 80, 22)
-	add("BUTTON", "豆姐", button, doujieID, body, 120, 318, 166, 32)
-	add("BUTTON", "Seed 娘", button, seedID, body, 294, 318, 166, 32)
+	add("STATIC", "豆包形象", 0, 0, bold, 24, 324, 112, 22)
+	add("BUTTON", "豆姐", button, doujieID, body, 140, 318, 156, 32)
+	add("BUTTON", "Seed 娘", button, seedID, body, 304, 318, 156, 32)
 	add("STATIC", "流口水（可多选）", 0, 0, bold, 24, 356, 436, 22)
 	for i := range companionNames {
 		t.droolButtons[i] = add("BUTTON", "", button, droolID+uintptr(i), body, 24+111*(i%4), 382+32*(i/4), 103, 28)
@@ -580,7 +589,7 @@ func runInstaller(home string, launch bool) error {
 	t.fieldControls = append(t.fieldControls, done)
 	add("STATIC", "数据栏字段", 0, 0, title, 24, 18, 196, 34)
 	add("BUTTON", "重置勾选与排序", button, resetID, body, 224, 20, 120, 32)
-	add("STATIC", "勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。", 0, 0, body, 24, 62, 436, 24)
+	add("STATIC", "勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。", 0, 0, body, 24, 54, 436, 36)
 	for i := range t.fieldRows {
 		y := 90 + 44*i
 		t.fieldRows[i] = add("BUTTON", "", button, fieldID+uintptr(i), body, 24, y, 346, 38)
@@ -593,11 +602,10 @@ func runInstaller(home string, launch bool) error {
 	t.editor.controls = append(t.editor.controls, done)
 	t.editor.addControls(add, title, bold, body, button)
 	if failed {
-		return errors.New("无法创建安装控件。")
+		return errors.New(tr("无法创建安装控件。"))
 	}
 	t.applyTheme()
-	t.applyCompanions()
-	t.applyDataBar(false)
+	t.applyLanguage()
 	t.load()
 	if launch && t.installed && t.client != "" {
 		t.start()
@@ -612,7 +620,7 @@ func runInstaller(home string, launch bool) error {
 	for {
 		result, _, _ := user.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 		if int32(result) == -1 {
-			return errors.New("读取窗口消息失败。")
+			return errors.New(tr("读取窗口消息失败。"))
 		}
 		if result == 0 {
 			return nil
@@ -626,7 +634,7 @@ func runInstaller(home string, launch bool) error {
 				continue
 			}
 		}
-		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker
+		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker || msg.window == t.languagePicker
 		if msg.message == 0x100 && combo && (msg.wparam == 13 || msg.wparam == 27) {
 			if open, _, _ := user.NewProc("SendMessageW").Call(msg.window, 0x157, 0, 0); open != 0 { // CB_GETDROPPEDSTATE
 				user.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
@@ -653,6 +661,30 @@ func setText(handle uintptr, text string) {
 	user.NewProc("SetWindowTextW").Call(handle, uintptr(unsafe.Pointer(wide(text))))
 }
 
+func (t *installer) applyLanguage() {
+	// Keep the original labels for all pages so switching does not recreate controls or detach Codex.
+	for control, key := range t.labels {
+		setText(control, tr(key))
+	}
+	setText(t.subtitle, tr("趴趴喵 · Codex 用量栏")+"   v"+version)
+	send := user.NewProc("SendMessageW")
+	send.Call(t.languagePicker, 0x14b, 0, 0) // CB_RESETCONTENT
+	current := languagePreference()
+	for i, lang := range languageOptions {
+		name := lang.name
+		if lang.code == "system" {
+			name = tr("跟随系统")
+		}
+		send.Call(t.languagePicker, 0x143, 0, uintptr(unsafe.Pointer(wide(name)))) // CB_ADDSTRING
+		if lang.code == current {
+			send.Call(t.languagePicker, 0x14e, uintptr(i), 0) // CB_SETCURSEL
+		}
+	}
+	t.applyCompanions()
+	t.applyDataBar(false)
+	t.renderUpdate()
+}
+
 func (t *installer) load() {
 	selected, err := shortcut(t.shortcut, false, "")
 	t.installed = err == nil
@@ -671,7 +703,7 @@ func (t *installer) render() {
 	}
 	path := t.client
 	if path == "" {
-		path = "未找到客户端，请手动选择"
+		path = tr("未找到客户端，请手动选择")
 	}
 	status, hint, action := "尚未安装", "安装后，从开始菜单的「Codex (PawPeek)」打开客户端。", "安装到 Codex"
 	if t.installed {
@@ -701,9 +733,9 @@ func (t *installer) render() {
 		hint = "Codex 退出后将自动更新 PawPeek。点击「退出时更新」可更改选择。"
 	}
 	setText(t.path, path)
-	setText(t.status, status)
-	setText(t.hint, hint)
-	setText(t.action, action)
+	setText(t.status, tr(status))
+	setText(t.hint, tr(hint))
+	setText(t.action, tr(action))
 	if t.installed {
 		user.NewProc("ShowWindow").Call(t.remove, 5)
 	} else {
@@ -754,7 +786,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		if wparam == updateTimer {
 			t.checkUpdates(false)
 		} else if wparam == exitTimer && t.permit != nil {
-			t.updateFailed(errors.New("Codex 尚未退出，已取消本次重启。可以稍后重试。"))
+			t.updateFailed(errors.New(tr("Codex 尚未退出，已取消本次重启。可以稍后重试。")))
 		}
 	case 0x1a, 0x31a: // WM_SETTINGCHANGE, WM_THEMECHANGED
 		if t.window != 0 && t.theme == 0 {
@@ -798,7 +830,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			} else if t.installed {
 				t.start()
 			} else if _, err := shortcut(t.shortcut, true, t.selected); err != nil {
-				showMessage(window, "无法安装，请检查开始菜单是否已有同名入口。\n"+err.Error())
+				showMessage(window, tr("无法安装，请检查开始菜单是否已有同名入口。")+"\n"+err.Error())
 			} else {
 				t.installed = true
 				if t.running {
@@ -829,12 +861,26 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			if path := chooseClient(window); path != "" {
 				client := findClient(path)
 				if client == "" {
-					showMessage(window, "请选择 Microsoft Store、Program Files 或用户 Programs 目录中的 Codex.exe 或 ChatGPT.exe。")
+					showMessage(window, tr("请选择 Microsoft Store、Program Files 或用户 Programs 目录中的 Codex.exe 或 ChatGPT.exe。"))
 					break
 				}
 				t.client, t.selected = client, client
 				t.render()
 			}
+		case languageID:
+			if wparam>>16 != 1 { // CBN_SELCHANGE
+				break
+			}
+			index, _, _ := user.NewProc("SendMessageW").Call(t.languagePicker, 0x147, 0, 0) // CB_GETCURSEL
+			if index >= uintptr(len(languageOptions)) || languageOptions[index].code == languagePreference() {
+				break
+			}
+			if err := setLanguagePreference(languageOptions[index].code); err != nil {
+				showMessage(window, err.Error())
+			}
+			t.applyLanguage()
+			t.render()
+			t.refreshSettings(true)
 		case systemID, lightID, darkID:
 			theme := uint32(wparam&0xffff) - systemID
 			if theme != t.theme {
@@ -842,7 +888,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.theme = theme
 				t.applyTheme()
 				if !saved {
-					showMessage(window, "无法保存主题设置，仅本次生效。")
+					showMessage(window, tr("无法保存主题设置，仅本次生效。"))
 				}
 			}
 		case hoverID, clickID:
@@ -852,7 +898,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.popupTrigger.Store(trigger)
 				t.refreshSettings(true)
 				if !saved {
-					showMessage(window, "无法保存数据弹窗设置，仅本次生效。")
+					showMessage(window, tr("无法保存数据弹窗设置，仅本次生效。"))
 				}
 			}
 		case barID:
@@ -886,7 +932,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			if t.companionScale.Swap(percent) != percent {
 				t.refreshSettings(true)
 				if !writeSetting("CompanionScale", percent) {
-					showMessage(window, "无法保存 AI 娘大小，仅本次生效。")
+					showMessage(window, tr("无法保存 AI 娘大小，仅本次生效。"))
 				}
 			}
 		case classicID, globalID, chinaID, allID:
@@ -896,7 +942,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.companionGroup = group
 				t.applyCompanions()
 				if !saved {
-					showMessage(window, "无法保存伙伴组合设置，仅本次生效。")
+					showMessage(window, tr("无法保存伙伴组合设置，仅本次生效。"))
 				}
 			}
 		case doujieID, seedID:
@@ -906,7 +952,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.doubaoStyle = style
 				t.applyCompanions()
 				if !saved {
-					showMessage(window, "无法保存豆包形象设置，仅本次生效。")
+					showMessage(window, tr("无法保存豆包形象设置，仅本次生效。"))
 				}
 			}
 		case updateID:
@@ -1053,7 +1099,7 @@ func (t *installer) drawButton(item uintptr) {
 			user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(text))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x8024|align) // DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER
 		}
 		label.bottom = int32(y)
-		draw("正在下载", 0)
+		draw(tr("正在下载"), 0)
 		gdi.NewProc("SetTextColor").Call(dc, fill)
 		draw(fmt.Sprintf("%d%%", *update.Downloaded*100/update.Total), 2)
 		gdi.NewProc("SetTextColor").Call(dc, fg)
@@ -1105,7 +1151,7 @@ func (t *installer) drawButton(item uintptr) {
 		bar := t.bar
 		if t.drag != nil && t.drag.to >= 0 {
 			bar.move(t.drag.from, t.drag.to)
-			n = uintptr(copy(text[:], utf16.Encode([]rune(bar.Fields[row].title))))
+			n = uintptr(copy(text[:], utf16.Encode([]rune(tr(bar.Fields[row].title)))))
 		}
 		field := bar.Fields[row]
 		if _, customized := bar.Styles[field.Key]; customized {
@@ -1113,7 +1159,7 @@ func (t *installer) drawButton(item uintptr) {
 		}
 		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden)
 		label.left, label.right = r.bottom*3/2, r.right-r.bottom*3/2
-		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(field.example))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x26)
+		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(tr(field.example)))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x26)
 		align = 0x24
 	}
 	user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(&text[0])), n, uintptr(unsafe.Pointer(&label)), align)
@@ -1151,7 +1197,7 @@ func (t *installer) start() {
 	go func() {
 		err := t.runClient(client, func(status string) {
 			t.post(func() {
-				if t.installed && t.enabled.Load() && status != "已暂停显示" {
+				if t.installed && t.enabled.Load() && status != "" {
 					t.message = status
 					t.render()
 				}
@@ -1177,7 +1223,7 @@ func (t *installer) start() {
 					t.applyUpdate(false)
 					return
 				}
-				setText(t.update, "重启并更新")
+				setText(t.update, tr("重启并更新"))
 			}
 			if !t.installed {
 				t.message = "已卸载"
@@ -1216,7 +1262,7 @@ func (t *installer) checkUpdates(manual bool) {
 		t.askUpdate()
 		return
 	}
-	setText(t.update, "检查中…")
+	setText(t.update, tr("检查中…"))
 	go func() {
 		pending, err := t.checkForUpdates(manual)
 		t.post(func() {
@@ -1224,9 +1270,9 @@ func (t *installer) checkUpdates(manual bool) {
 				t.updates.Store(&updateStatus{Current: version, Latest: update.Latest, Busy: true})
 				t.layoutUpdate(false)
 				if err != nil {
-					setText(t.update, "下载失败")
+					setText(t.update, tr("下载失败"))
 				} else {
-					setText(t.update, "重启并更新")
+					setText(t.update, tr("重启并更新"))
 				}
 			}
 			if pending != nil {
@@ -1235,9 +1281,9 @@ func (t *installer) checkUpdates(manual bool) {
 				return
 			}
 			if manual && (err != nil || t.updates.Load() == nil) {
-				message := "已是最新版本 " + version
+				message := tr("已是最新版本") + " " + version
 				if err != nil {
-					message = err.Error()
+					message = updateErrorText(err)
 				}
 				t.show()
 				showMessage(t.window, message)
@@ -1249,9 +1295,22 @@ func (t *installer) checkUpdates(manual bool) {
 
 func (t *installer) finishCheck() {
 	t.checking, t.manualUpdate = false, false
-	label := "检查更新"
 	if update := t.updates.Load(); update != nil {
 		t.updates.Store(&updateStatus{Current: version, Latest: update.Latest})
+	}
+	t.renderUpdate()
+	user.NewProc("EnableWindow").Call(t.update, 1)
+	t.quitIfIdle()
+}
+
+func (t *installer) renderUpdate() {
+	label := "检查更新"
+	if update := t.updates.Load(); update != nil && update.Downloaded != nil && update.Total > 0 {
+		setText(t.update, fmt.Sprintf(tr("正在下载 %d%%"), *update.Downloaded*100/update.Total))
+		return
+	} else if t.checking {
+		label = "检查中…"
+	} else if update != nil {
 		label = "发现新版"
 	}
 	if t.pending != nil {
@@ -1260,7 +1319,5 @@ func (t *installer) finishCheck() {
 			label = "退出时更新"
 		}
 	}
-	setText(t.update, label)
-	user.NewProc("EnableWindow").Call(t.update, 1)
-	t.quitIfIdle()
+	setText(t.update, tr(label))
 }

@@ -24,9 +24,16 @@ type downloadedUpdate struct {
 	asset *asset
 }
 
+func updateErrorText(err error) string {
+	if code, ok := err.(githubStatus); ok {
+		return fmt.Sprintf(tr("GitHub 返回 %d，请确认仓库已有公开正式版"), code)
+	}
+	return tr(err.Error())
+}
+
 func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 	if repository == "" {
-		return nil, errors.New("未配置更新仓库")
+		return nil, errors.New(tr("未配置更新仓库"))
 	}
 	arch := runtime.GOARCH
 	if arch == "amd64" {
@@ -54,8 +61,8 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 	if !manual {
 		return nil, nil
 	}
-	title := wide(appName + " · 检查更新")
-	msg := wide(fmt.Sprintf("从 GitHub 的 %s 下载 %s %s？\n校验通过后，可选择何时重启并更新。", repository, appName, release.Tag))
+	title := wide(appName + " · " + tr("检查更新"))
+	msg := wide(fmt.Sprintf(tr("从 GitHub 的 %s 下载 %s %s？\n校验通过后，可选择何时重启并更新。"), repository, appName, release.Tag))
 	const confirm = 0x10124 // MB_SETFOREGROUND | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_YESNO
 	choice, _, _ := user.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), confirm)
 	if choice != 6 {
@@ -64,7 +71,7 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 	report := func(received int64) {
 		t.post(func() {
 			t.updates.Store(&updateStatus{Current: version, Latest: release.Tag, Busy: true, Downloaded: &received, Total: next.Size})
-			setText(t.update, fmt.Sprintf("正在下载 %d%%", received*100/next.Size))
+			t.renderUpdate()
 			if received == 0 {
 				t.layoutUpdate(true)
 				t.show()
@@ -98,7 +105,7 @@ func (t *installer) checkForUpdates(manual bool) (*downloadedUpdate, error) {
 	if err = markDownload(path); err != nil {
 		os.Remove(path)
 		os.Remove(dir)
-		return nil, errors.New("无法保留 Windows 下载来源标记，请从 GitHub Releases 手动下载")
+		return nil, errors.New(tr("无法保留 Windows 下载来源标记，请从 GitHub Releases 手动下载"))
 	}
 	return &downloadedUpdate{path, next}, nil
 }

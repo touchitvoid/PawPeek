@@ -10,7 +10,8 @@ import (
 )
 
 const (
-	launchArg       = "--launch-codex"
+	launchArg = "--launch-codex"
+	// This fixed value identifies shortcuts created by PawPeek across language changes.
 	linkDescription = "使用 PawPeek 打开 Codex"
 )
 
@@ -32,7 +33,7 @@ func shortcutPath() (string, error) {
 	// CSIDL_PROGRAMS, current user's Start menu.
 	hr, _, _ := shell.NewProc("SHGetFolderPathW").Call(0, 2, 0, 0, uintptr(unsafe.Pointer(&dir[0])))
 	if hr != 0 {
-		return "", errors.New("无法定位开始菜单。")
+		return "", errors.New(tr("无法定位开始菜单。"))
 	}
 	return filepath.Join(syscall.UTF16ToString(dir[:]), "Codex (PawPeek).lnk"), nil
 }
@@ -46,11 +47,11 @@ func shortcut(path string, create bool, selected string) (string, error) {
 	hr, _, _ := ole.NewProc("CoCreateInstance").Call(uintptr(unsafe.Pointer(&clsid)), 0, 1,
 		uintptr(unsafe.Pointer(&iidLink)), uintptr(unsafe.Pointer(&link)))
 	if int32(hr) < 0 {
-		return "", errors.New("无法初始化快捷方式。")
+		return "", errors.New(tr("无法初始化快捷方式。"))
 	}
 	defer link.call(2)
 	if !link.call(0, uintptr(unsafe.Pointer(&iidFile)), uintptr(unsafe.Pointer(&file))) {
-		return "", errors.New("无法访问快捷方式。")
+		return "", errors.New(tr("无法访问快捷方式。"))
 	}
 	defer file.call(2)
 	exe, err := os.Executable()
@@ -74,7 +75,7 @@ func shortcut(path string, create bool, selected string) (string, error) {
 			!link.call(7, uintptr(unsafe.Pointer(wide(linkDescription)))) ||
 			!link.call(11, uintptr(unsafe.Pointer(wide(args)))) ||
 			!file.call(6, uintptr(unsafe.Pointer(wide(temp))), 1) { // IPersistFile.Save
-			return "", errors.New("无法创建开始菜单快捷方式。")
+			return "", errors.New(tr("无法创建开始菜单快捷方式。"))
 		}
 		return selected, syscall.MoveFile(wide(temp), wide(path))
 	}
@@ -101,5 +102,5 @@ func shortcut(path string, create bool, selected string) (string, error) {
 			}
 		}
 	}
-	return "", errors.New("开始菜单中已有同名快捷方式，无法确认归属。请先移走该快捷方式。")
+	return "", errors.New(tr("开始菜单中已有同名快捷方式，无法确认归属。请先移走该快捷方式。"))
 }

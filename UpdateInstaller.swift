@@ -5,28 +5,28 @@ extension UpdateChecker {
 
     func confirmDownload(version: String, downloaded: Bool) async -> Bool {
         let alert = NSAlert()
-        alert.messageText = downloaded ? "继续安装 PawPeek v\(version)？" : "下载 PawPeek v\(version)？"
-        alert.informativeText = "Sparkle 会验证更新签名。完成后可选择重启安装的时间。"
-        alert.addButton(withTitle: downloaded ? "继续" : "下载")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = downloaded ? tr("继续安装 PawPeek v{version}？").replacingOccurrences(of: "{version}", with: version) : tr("下载 PawPeek v{version}？").replacingOccurrences(of: "{version}", with: version)
+        alert.informativeText = tr("Sparkle 会验证更新签名。完成后可选择重启安装的时间。")
+        alert.addButton(withTitle: downloaded ? tr("继续") : tr("下载"))
+        alert.addButton(withTitle: tr("取消"))
         return await present(alert) == .alertFirstButtonReturn
     }
 
     func confirmInstall(version: String, connected: Bool, installed: Bool) async -> InstallChoice {
         let alert = NSAlert()
-        alert.messageText = "PawPeek \(version) 已下载并校验"
+        alert.messageText = tr("PawPeek {version} 已下载并校验").replacingOccurrences(of: "{version}", with: version)
         let canRestart = !connected || installed
         if !connected {
-            alert.informativeText = "重启 PawPeek 后自动完成更新。"
+            alert.informativeText = tr("重启 PawPeek 后自动完成更新。")
         } else if canRestart {
-            alert.informativeText = "立即更新会请求退出并重新打开已接入的 Codex，正在执行的任务可能中断。选择退出后更新则不会重新打开 Codex。"
+            alert.informativeText = tr("立即更新会请求退出并重新打开已接入的 Codex，正在执行的任务可能中断。选择退出后更新则不会重新打开 Codex。")
         } else {
-            alert.informativeText = "已卸载接入，等待你退出 Codex 后即可自动更新 PawPeek。"
+            alert.informativeText = tr("已卸载接入，等待你退出 Codex 后即可自动更新 PawPeek。")
         }
-        alert.informativeText += "\n选择「稍后」可再次打开此提示，退出 PawPeek 时也可能完成安装。"
-        if canRestart { alert.addButton(withTitle: "重启并更新") }
-        if connected { alert.addButton(withTitle: "退出 Codex 后更新") }
-        alert.addButton(withTitle: "稍后").keyEquivalent = "\u{1b}"
+        alert.informativeText += tr("\n选择「稍后」可再次打开此提示，退出 PawPeek 时也可能完成安装。")
+        if canRestart { alert.addButton(withTitle: tr("重启并更新")) }
+        if connected { alert.addButton(withTitle: tr("退出 Codex 后更新")) }
+        alert.addButton(withTitle: tr("稍后")).keyEquivalent = "\u{1b}"
         let choice = await present(alert)
         if canRestart && choice == .alertFirstButtonReturn { return .restart }
         if connected && choice == (canRestart ? .alertSecondButtonReturn : .alertFirstButtonReturn) { return .afterExit }

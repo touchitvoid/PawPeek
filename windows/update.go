@@ -21,6 +21,12 @@ var stableVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8
 var releaseDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var invalidRelease = errors.New("发布版本、安装包或校验信息不完整")
 
+type githubStatus int
+
+func (code githubStatus) Error() string {
+	return fmt.Sprintf("GitHub HTTP %d", code)
+}
+
 type asset struct {
 	Name, State, Digest string
 	Size                int64
@@ -78,7 +84,7 @@ func fetchRelease(url string) (io.ReadCloser, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GitHub 返回 %d，请确认仓库已有公开正式版", resp.StatusCode)
+		return nil, githubStatus(resp.StatusCode)
 	}
 	return resp.Body, nil
 }

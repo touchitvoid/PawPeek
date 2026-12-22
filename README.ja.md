@@ -1,0 +1,66 @@
+# PawPeek
+
+[简体中文](README.md) · [English](README.en.md) · **日本語**
+
+PawPeek は Codex デスクトップアプリの入力欄の上に AI キャラクターと使用量バーを表示します。生成速度、トークン数、コンテキスト使用率がひと目でわかります。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/preview-dark.png">
+  <img src="assets/preview.png" alt="PawPeek のキャラクター全 11 人と 8 項目の使用量データ（数値はサンプル）">
+</picture>
+
+## インストール
+
+ローカルセッション対応の Codex を用意し、[GitHub Releases](https://github.com/touchitvoid/PawPeek/releases) から PawPeek をダウンロードします。
+
+| 環境 | ファイル | 準備 |
+| --- | --- | --- |
+| macOS 13 以降（Apple Silicon） | `PawPeek-macOS-arm64.dmg` | DMG を開き、PawPeek を「アプリケーション」に移動 |
+| Windows x64（プレビュー版） | `PawPeek-Windows-x64.exe` | EXE を常用するフォルダーに保存 |
+| Windows ARM64（プレビュー版） | `PawPeek-Windows-arm64.exe` | EXE を常用するフォルダーに保存 |
+
+1. PawPeek を開き、検出された Codex を確認して「Codex と連携」をクリックします。
+2. 実行中のタスクが終わったら、PawPeek 経由で Codex を起動します。
+   - **macOS** では必要に応じてログイン項目で PawPeek を許可し、「Codex を開く」または「再起動して接続」をクリックします。Dock から起動すると Codex が一度再起動します。
+   - **Windows** では Codex を完全に終了し、「Codex を開く」をクリックするか、スタートメニューの「Codex (PawPeek)」から起動します。次回以降もこのショートカットを使います。
+3. ローカルセッションでメッセージを送ると、使用量が表示されます。
+
+初期設定ではシステムの言語に従います。日本語、英語、中国語（簡体字・繁体字）、韓国語に対応し、その他の言語では英語で表示されます。macOS でも Windows でも、PawPeek の「言語」を変更すると管理画面と使用量バーの表示が同時に切り替わります。
+
+## 使い方
+
+「累計」は現在のセッションの累計トークン数、「文脈」はコンテキストの使用量と使用率です。数値にマウスを合わせると推移がわかります。「グラフ」で「クリック時」を選ぶと、クリックでグラフが開きます。
+
+- **「表示項目」** で 8 項目から表示するものを選び、ドラッグで並べ替えます。「スタイル…」でラベルや色、アイコンを変更できます。ウィンドウが狭いと一部の項目は非表示になります。
+- **「キャラ選択」** でグループや大きさ、表情を選べます。上の画像と同じにするには「全員」（全 11 人）を選び、大きさを 125% にします。「使用量バー」をオフにすると、キャラクターだけが残ります。
+
+<p>
+  <img src="assets/settings.png" width="53%" alt="全員と 8 項目を表示した macOS 版の管理画面">
+  <img src="assets/companions.png" width="43%" alt="macOS 版のキャラクター選択画面で全 11 人を選び、大きさを 125% に設定">
+</p>
+
+## プライバシー・更新・連携の解除
+
+PawPeek は専用のデバッグ用パイプを通じて Codex の画面にアクセスし、`CODEX_HOME`（既定は `~/.codex`）のセッション情報とログを読み取ります。Codex のインストールファイルは変更しません。
+
+標準ビルドには Apple の公証や Windows の Authenticode 署名がありません。配布元と `SHA256SUMS` を確認してください。
+
+PawPeek は定期的に GitHub で更新を確認します。会話やキー、使用量は送信しません。手動で確認するには「更新を確認」をクリックします。再起動はタスクが終わってから行ってください。
+
+「連携を解除」（Windows は「Codex 連携解除」）をクリックしても、Codex と会話履歴は残ります。EXE を移動する前にも連携を解除してください。
+
+<details>
+<summary>ビルドとリリース</summary>
+
+リポジトリのルートで実行します。出力先は `dist/` です。
+
+- macOS（Xcode コマンドラインツール）`./scripts/package-macos.sh`
+- Windows（Go 1.22 以降と Bash）`bash scripts/package-windows.sh`
+
+`VERSION` に一致する `vX.Y.Z` タグをプッシュすると、[GitHub Actions](.github/workflows/release.yml) がリリースの下書きを作成します。シークレットに `SPARKLE_PRIVATE_KEY` を設定すると自動で署名されます。ローカルで署名する場合は `./build.sh` を実行し、下書きの DMG と 2 つの EXE を `dist/` に置いてから `SPARKLE_KEY_ACCOUNT=PawPeek ./scripts/package-macos.sh --sign-release` を実行します。公開前に `appcast.xml`、`SHA256SUMS`、`SHA256SUMS.sig` を添付し、内容を確認してください。
+
+</details>
+
+## 謝辞
+
+PawPeek は各モデルの提供元とは関係のない非公式ツールです。イラストは、[上善无形、ZipZipPipe らによる擬人化キャラクター](https://www.bilibili.com/opus/1233069202138464289)、[甶丶の MiMo 娘](https://selinlee.github.io/ai-moe-atlas/zh/characters/fuh-mimo/)、豆包のアバターを参考に AI で生成しました。キャラクターと商標の権利は各権利者に帰属します。

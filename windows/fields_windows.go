@@ -77,19 +77,19 @@ func (t *installer) applyDataBar(save bool) {
 		if !field.Hidden {
 			visible = append(visible, field.Key)
 		}
-		setText(t.fieldRows[i], field.title)
+		setText(t.fieldRows[i], tr(field.title))
 	}
-	setText(t.fieldsButton, fmt.Sprintf("显示字段（%d/%d）…", len(visible), len(t.bar.Fields)))
+	setText(t.fieldsButton, fmt.Sprintf(tr("显示字段（%d/%d）…"), len(visible), len(t.bar.Fields)))
 	if t.bar.Hidden {
-		setText(t.barToggle, "已关闭")
+		setText(t.barToggle, tr("已关闭"))
 		visible = visible[:0]
 	} else {
-		setText(t.barToggle, "已开启")
+		setText(t.barToggle, tr("已开启"))
 	}
 	if len(visible) == 0 {
-		setText(t.fieldSummary, "当前仅显示 AI 娘")
+		setText(t.fieldSummary, tr("当前仅显示 AI 娘"))
 	} else {
-		setText(t.fieldSummary, fmt.Sprintf("已选 %d 项", len(visible)))
+		setText(t.fieldSummary, fmt.Sprintf(tr("已选 %d 项"), len(visible)))
 	}
 	// The pipe goroutine must see the same revision of the order and styles.
 	styles := make(map[string]fieldStyle)
@@ -107,7 +107,7 @@ func (t *installer) applyDataBar(save bool) {
 			uintptr(unsafe.Pointer(wide(settingsKey))), uintptr(unsafe.Pointer(wide("DataBar"))),
 			syscall.REG_SZ, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2))
 		if code != 0 {
-			showMessage(t.window, "无法保存数据栏设置，仅本次生效。")
+			showMessage(t.window, tr("无法保存数据栏设置，仅本次生效。"))
 		}
 	}
 }

@@ -10,6 +10,14 @@ const pulseMetrics = {
 };
 const pulseFields = Object.keys(pulseMetrics);
 
+function pulseTranslator(language) {
+  const messages = typeof meterLocales === 'undefined' ? null : meterLocales[language];
+  return (key, values) => {
+    const text = messages?.[key] ?? key;
+    return values ? text.replace(/\{(\w+)\}/g, (_, name) => values[name]) : text;
+  };
+}
+
 function pulseIcon(parent, path) {
   const doc = parent.ownerDocument;
   const svgNS = 'http://www.w3.org/2000/svg';
@@ -86,6 +94,8 @@ function companionStrip(doc, group, mask) {
 
 function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}) {
   const doc = shadowRoot.ownerDocument;
+  const language = shadowRoot.host.lang || 'zh-Hans';
+  const tr = pulseTranslator(language);
   const valid = n => Number.isFinite(n) && n >= 0;
   const percent = n => !valid(n) ? '—' : n >= .9995 && n < 1 ? '<100%' : (n * 100).toFixed(1) + '%';
   function tokens(n, exact = false) {
@@ -200,9 +210,10 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
         font:400 12px/1.3 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
         font-variant-numeric:tabular-nums; color:var(--paw-text, #30323d); direction:ltr; }
       .detail.updating { width:min(202px,100vw - 12px); padding-block:9px; }
-      .card { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:2px 4px;
+      .card { display:grid; grid-template-columns:minmax(0,1fr) max-content; align-items:center; gap:2px 4px;
         grid-template-rows:20px 28px 16px; }
       .card header { display:flex; align-items:center; gap:5px; font-weight:600; white-space:nowrap; }
+      .detail:not(.updating) header span { overflow:hidden; text-overflow:ellipsis; }
       .card .mark { color:var(--accent); }
       .card small { color:var(--paw-muted, #797f8c); font-size:10.5px; font-weight:400; }
       .card strong { font-size:16px; font-weight:650; }
@@ -271,7 +282,6 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     bar = doc.createElement('div');
     bar.className = 'pulse';
     bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', 'Codex 用量');
     const companions = doc.createElement('div');
     companions.className = 'companions';
     box.append(companions, bar);
@@ -280,7 +290,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     function unit(name, title, key) {
       const group = doc.createElement('div');
       group.className = 'unit ' + name;
-      if (title) group.setAttribute('aria-description', title);
+      if (title) group.dataset.hint = title;
       const button = doc.createElement('button');
       button.type = 'button';
       button.dataset.metric = key;
@@ -352,13 +362,22 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     bar.hidden = !selected.length;
   }
   if (bar.hidden) return;
+  if (bar.lang !== language) {
+    bar.lang = language;
+    bar.ariaLabel = tr('Codex 用量');
+    for (const button of bar.querySelectorAll('[data-metric]')) {
+      const group = button.parentElement;
+      if (group.dataset.hint) group.ariaDescription = tr(group.dataset.hint);
+      button.ariaLabel = tr('{name}趋势', {name: tr(pulseMetrics[button.dataset.metric][0])});
+    }
+  }
   const {tps, firstReplyMs, firstTokenMs, cache, sessionTokens, context, contextTokens, input, output} = data;
   const firstGroup = bar.querySelector('.first');
-  const firstHint = '本轮开始到首条可见回复开始的耗时，首段消息完成后更新。' +
-    (valid(firstTokenMs) ? '模型首个 token 用时 ' + latency(firstTokenMs) + '。' : '');
+  const firstHint = tr('本轮开始到首条可见回复开始的耗时，首段消息完成后更新。') +
+    (valid(firstTokenMs) ? tr('模型首个 token 用时 {time}。', {time: latency(firstTokenMs)}) : '');
   if (firstGroup.ariaDescription !== firstHint) firstGroup.ariaDescription = firstHint;
   const remaining = data.window > 0 && valid(contextTokens) ? Math.max(0, data.window - contextTokens) : null;
-  const hint = remaining == null ? '上下文已用量与占用率' : '上下文剩余约 ' + remaining.toLocaleString('en-US') + ' tokens';
+  const hint = remaining == null ? tr('上下文已用量与占用率') : tr('上下文剩余约 {n} tokens', {n: remaining.toLocaleString('en-US')});
   const tones = {};
   let expanded = false;
   for (const button of bar.querySelectorAll('[data-metric]')) {
@@ -382,7 +401,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     const text = typeof style.text === 'string' ? [...style.text.trim()].slice(0, 4).join('') : '';
     const io = key === 'input' || key === 'output';
     const replaceArrow = io && icon && icon !== key;
-    const label = text || (replaceArrow ? (key === 'input' ? '输入' : '输出') : caption.dataset.original);
+    const label = text || tr(replaceArrow ? (key === 'input' ? '输入' : '输出') : caption.dataset.original);
     if (caption.textContent !== label) caption.textContent = label;
     button.classList.toggle('named', !!text);
     button.classList.toggle('no-label', style.hideLabel === true);
@@ -398,7 +417,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       high = 90;
     }
     if (!isCache) {
-      const title = style.fixed === true ? hint : hint + '，占用率达到 ' + low + '% 时预警，超过 ' + high + '% 时告警';
+      const title = style.fixed === true ? hint : hint + tr('，占用率达到 {low}% 时预警，超过 {high}% 时告警', {low, high});
       if (button.parentElement.ariaDescription !== title) button.parentElement.ariaDescription = title;
     }
     if (!valid(data[key])) tones[key] = 'empty';
@@ -414,7 +433,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       contextRing(mark, icon === 'context' || compactRing ? fraction : null);
       const color = tones[key] ? 'var(--paw-' + tones[key] + ')' : 'var(--paw-value, #20252b)';
       mark.style.setProperty('--progress-color', color);
-      const description = key === 'contextTokens' && icon === 'context' ? '上下文占用率 ' + percent(context) : null;
+      const description = key === 'contextTokens' && icon === 'context' ? tr('上下文占用率 {percent}', {percent: percent(context)}) : null;
       if (button.ariaDescription !== description) button.ariaDescription = description;
     }
   }
@@ -472,17 +491,16 @@ function pulseDetails(root) {
   const placeholder = add(card, 'small', 'placeholder');
   const note = add(card, 'small', 'scope');
   const progress = add(card, 'progress');
-  progress.setAttribute('aria-label', '下载进度');
   const info = add(card, 'small', 'download-info');
   const release = add(info, 'span');
   const downloadSize = add(info, 'span');
   const upgrade = add(card, 'button', 'upgrade');
-  upgrade.title = '确认后下载并校验，再选择何时重启更新';
   const dot = add(bar, 'button', 'notify');
   dot.hidden = true;
   dot.setAttribute('aria-expanded', 'false');
 
   let history = new PulseHistory();
+  let tr;
   let hover = true;
   let active, events, leaveTimer, version, requested;
   const resize = new ResizeObserver(position);
@@ -518,9 +536,9 @@ function pulseDetails(root) {
     card.classList.toggle('regular', active.classList.contains('regular'));
     title.style.color = active.style.getPropertyValue('--paw-label');
     if (update) {
-      title.textContent = downloading ? '正在下载' : '新版 ' + version.latest;
+      title.textContent = downloading ? tr('正在下载') : tr('新版 {version}', {version: version.latest});
       if (!downloading) {
-        note.textContent = '当前 v' + version.current;
+        note.textContent = tr('当前 v{version}', {version: version.current});
       } else {
         const { downloaded, total } = version;
         const bytes = n => n < 1000 ? n + ' B' : n < 1e6 ? Math.floor(n / 1000) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
@@ -537,7 +555,7 @@ function pulseDetails(root) {
         }
       }
       upgrade.disabled = !!(version.busy || requested);
-      upgrade.textContent = upgrade.disabled ? '处理中…' : '立即升级';
+      upgrade.textContent = tr(upgrade.disabled ? '处理中…' : '立即升级');
     } else {
       const key = active.dataset.metric;
       const [name, scope, suffix] = pulseMetrics[key];
@@ -551,10 +569,10 @@ function pulseDetails(root) {
       mark.parentElement.style.display = active.dataset.icon === 'none' ? 'none' : '';
       mark.parentElement.style.color = active.style.getPropertyValue('--paw-iconColor');
       mark.parentElement.style.width = active.style.getPropertyValue('--paw-iconSize');
-      title.textContent = name;
-      note.textContent = scope;
+      title.textContent = tr(name);
+      note.textContent = tr(scope);
       placeholder.hidden = count > 1;
-      placeholder.textContent = count ? '等待下一条记录' : '暂无数据';
+      placeholder.textContent = tr(count ? '等待下一条记录' : '暂无数据');
       value.textContent = size ? text.slice(0, -size.length) : text;
       unit.textContent = text === '—' ? '' : size || suffix;
       unit.classList.toggle('tokens', suffix === 'tokens');
@@ -597,7 +615,6 @@ function pulseDetails(root) {
 
   const metrics = bar.querySelectorAll('[data-metric]');
   for (const button of metrics) {
-    button.setAttribute('aria-label', pulseMetrics[button.dataset.metric][0] + '趋势');
     button.addEventListener('pointerenter', event => {
       if (hover && event.pointerType === 'mouse') open(button);
     });
@@ -651,13 +668,22 @@ function pulseDetails(root) {
       if (active === dot) paint();
     },
     update(data, next, trigger) {
+      if (panel.lang !== bar.lang) {
+        panel.lang = bar.lang;
+        tr = pulseTranslator(bar.lang);
+        progress.ariaLabel = tr('下载进度');
+        upgrade.title = tr('确认后下载并校验，再选择何时重启更新');
+      }
       const nextHover = trigger !== 'click';
       if (hover !== nextHover && active !== dot) close();
       hover = nextHover;
       history.record(data);
       version = next;
       dot.hidden = !version;
-      if (version && dot.ariaLabel !== '升级 PawPeek 至 ' + version.latest) dot.ariaLabel = '升级 PawPeek 至 ' + version.latest;
+      if (version) {
+        const label = tr('升级 PawPeek 至 {version}', {version: version.latest});
+        if (dot.ariaLabel !== label) dot.ariaLabel = label;
+      }
       if (active === dot && !version) close();
       if (active) paint();
     },

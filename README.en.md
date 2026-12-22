@@ -1,0 +1,64 @@
+# PawPeek
+
+[简体中文](README.md) · **English** · [日本語](README.ja.md)
+
+PawPeek adds a usage bar and illustrated companions above the message box in the Codex desktop app. See how fast Codex responds, how many tokens you’ve used, and how much context you have left. You can also hide the bar and keep just the companions.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/preview-dark.png">
+  <img src="assets/preview.png" alt="All 11 PawPeek companions and 8 metrics with sample data">
+</picture>
+
+## Get started
+
+Install Codex with local session support, then download PawPeek from [GitHub Releases](https://github.com/touchitvoid/PawPeek/releases).
+
+| System | Download | Setup |
+| --- | --- | --- |
+| macOS 13+ on Apple silicon | `PawPeek-macOS-arm64.dmg` | Drag PawPeek into Applications. |
+| Windows x64 (preview) | `PawPeek-Windows-x64.exe` | Save the EXE where you’ll keep it. |
+| Windows ARM64 (preview) | `PawPeek-Windows-arm64.exe` | Save the EXE where you’ll keep it. |
+
+1. Open PawPeek, check the detected Codex app, and click **Install in Codex**.
+2. Wait for any active tasks to finish, then launch Codex through PawPeek.
+   - **macOS** — Allow the PawPeek login item if prompted. Click **Open Codex** or **Restart and connect**. Launching Codex from the Dock triggers one restart.
+   - **Windows** — Quit Codex completely. Click **Open Codex** or use the **Codex (PawPeek)** Start menu shortcut. Use that shortcut for future launches.
+3. Send a message in a local session to see your usage.
+
+PawPeek follows your system language by default. It supports English, Simplified Chinese, Traditional Chinese, Japanese, and Korean, with English as the fallback. On macOS and Windows, changing **Language** in PawPeek updates both the settings window and the usage bar.
+
+## Make it yours
+
+**Used** shows total tokens used in this session. **Ctx** shows how much of the context window is in use. Hover over a metric to see its trend, or choose **Charts → On click** to open charts with a click.
+
+- Open **Fields** to choose from eight metrics and drag them into order. Click **Style…** to change labels, icons, and colors. Narrow windows hide some metrics.
+- Open **Companions** to change groups, size, or expressions. To match the preview, choose **All** (11 companions) and set the size to 125%. Turn off **Usage bar** to keep just the companions.
+
+<p>
+  <img src="assets/settings.png" width="53%" alt="PawPeek on macOS with all companions and all eight metrics enabled">
+  <img src="assets/companions.png" width="43%" alt="macOS companion picker with all 11 selected at 125% size">
+</p>
+
+## Privacy, updates, and removal
+
+PawPeek reads session logs from `CODEX_HOME` (default `~/.codex`). It accesses the Codex page through a private debugging pipe and leaves the app files unchanged. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
+
+PawPeek checks GitHub for updates without sending conversations, keys, or usage data. Click **Check for updates** to check manually. Wait for tasks to finish before restarting.
+
+To remove the integration, click **Uninstall** on macOS or **Remove from Codex** on Windows. Your Codex sessions stay intact. On Windows, do this before moving the EXE.
+
+<details>
+<summary>Build and release</summary>
+
+Run from the repository root. Packages appear in `dist/`.
+
+- macOS with Xcode Command Line Tools — `./scripts/package-macos.sh`
+- Windows targets with Go 1.22+ and Bash — `bash scripts/package-windows.sh`
+
+Pushing a `vX.Y.Z` tag matching `VERSION` triggers a [draft release](.github/workflows/release.yml). Set the `SPARKLE_PRIVATE_KEY` secret for automatic signing. To sign locally, run `./build.sh`, place the draft DMG and both EXEs in `dist/`, then run `SPARKLE_KEY_ACCOUNT=PawPeek ./scripts/package-macos.sh --sign-release`. Attach and verify `appcast.xml`, `SHA256SUMS`, and `SHA256SUMS.sig` before publishing.
+
+</details>
+
+## Credits
+
+PawPeek is an independent community project. Its AI-generated illustrations draw on [community designs by 上善无形, ZipZipPipe, and others](https://www.bilibili.com/opus/1233069202138464289), [甶丶’s MiMo](https://selinlee.github.io/ai-moe-atlas/zh/characters/fuh-mimo/), and Doubao’s avatar. All characters and trademarks belong to their respective owners.

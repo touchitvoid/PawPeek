@@ -177,11 +177,12 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100) {
+        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans") {
             if (disposed) return;
             const hideBar = fields?.length === 0;
             if (data == null || (!current && !hideBar)) return clear();
             if (host.dataset.theme !== theme) host.dataset.theme = theme;
+            if (host.lang !== language) host.lang = language;
             const scale = Number.isFinite(companionScale) ? Math.max(75, Math.min(125, companionScale)) : 100;
             if (host.style.getPropertyValue("--paw-companion-scale") !== String(scale / 100)) {
                 host.style.setProperty("--paw-companion-scale", scale / 100);
@@ -198,7 +199,7 @@ function attachPulse(render) {
             }
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
-                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles]);
+                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles, language]);
             // Download ticks only affect the update popover, not the meter or its history.
             if (signature === rendered && version?.busy && !hideBar) details?.progress(version);
             pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, signature};
@@ -241,13 +242,13 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale) {
+        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language) {
             const current = pulseThread();
             const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale);
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale, language);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");

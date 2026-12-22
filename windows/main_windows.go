@@ -28,6 +28,12 @@ var (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--self-check" {
+		for _, lang := range languageOptions[2:] {
+			if translations[lang.code]["语言"] == "" {
+				fmt.Fprintln(os.Stderr, "Missing translations:", lang.code)
+				os.Exit(1)
+			}
+		}
 		_, iconErr := companionIcon(28)
 		size := image.Pt(288, 46)
 		_, artErr := companionPreviews(size, bundle.CompanionArt)
@@ -38,7 +44,7 @@ func main() {
 			!strings.Contains(pulseScript, "function renderPulse(") ||
 			!strings.Contains(pulseScript, "data:image/webp;base64,UklGR") ||
 			!sqliteAvailable() {
-			fmt.Fprintln(os.Stderr, "PawPeek 自检失败，请检查版本、内嵌组件和系统 SQLite。")
+			fmt.Fprintln(os.Stderr, tr("PawPeek 自检失败，请检查版本、内嵌组件和系统 SQLite。"))
 			os.Exit(1)
 		}
 		return
@@ -49,7 +55,7 @@ func main() {
 	name, _ := syscall.UTF16PtrFromString(`Local\io.github.touchitvoid.PawPeek`)
 	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if mutex == 0 {
-		showMessage(0, "无法创建单实例锁。")
+		showMessage(0, tr("无法创建单实例锁。"))
 		return
 	}
 	defer syscall.CloseHandle(syscall.Handle(mutex))
@@ -67,7 +73,7 @@ func main() {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		showMessage(0, "PawPeek 已在运行，请稍后重试。")
+		showMessage(0, tr("PawPeek 已在运行，请稍后重试。"))
 		return
 	}
 
@@ -75,7 +81,7 @@ func main() {
 	if home == "" {
 		dir, err := os.UserHomeDir()
 		if err != nil {
-			showMessage(0, "无法定位用户目录。")
+			showMessage(0, tr("无法定位用户目录。"))
 			return
 		}
 		home = filepath.Join(dir, ".codex")
