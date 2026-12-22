@@ -19,6 +19,7 @@ var defaultFields = [...]barField{
 	{"cache", false, "缓存命中率", "缓存 99%"}, {"sessionTokens", false, "累计用量", "已用 2.4M"},
 	{"contextTokens", false, "上下文用量", "上下文 80k"}, {"context", false, "上下文占用率", "63%"},
 	{"input", false, "输入量", "↑ 8k"}, {"output", false, "输出量", "↓ 1k"},
+	{"turns", false, "对话轮数", "轮次 13"}, {"compactions", false, "上下文压缩次数", "压缩 3"},
 }
 
 type dataBar struct {
@@ -28,7 +29,7 @@ type dataBar struct {
 }
 
 func readDataBar() dataBar {
-	var buf [8192]uint16 // Includes all eight styles and escaped labels.
+	var buf [8192]uint16 // Includes all styles and escaped labels.
 	size := uint32(unsafe.Sizeof(buf))
 	code, _, _ := regGetValue.Call(syscall.HKEY_CURRENT_USER,
 		uintptr(unsafe.Pointer(wide(settingsKey))), uintptr(unsafe.Pointer(wide("DataBar"))),

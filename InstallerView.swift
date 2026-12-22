@@ -291,6 +291,8 @@ private extension MeterField {
         case .context: return "chart.pie"
         case .input: return "arrow.up"
         case .output: return "arrow.down"
+        case .turns: return "arrow.left.arrow.right"
+        case .compactions: return "arrow.down.right.and.arrow.up.left"
         }
     }
 }
@@ -424,7 +426,7 @@ struct FieldChooser: View {
                     controller.meter.order.move(fromOffsets: source, toOffset: destination)
                 }
             }
-            .listStyle(.plain).frame(height: 320)
+            .listStyle(.plain).frame(height: 400)
             .clipShape(InstallerFocus.shape)
             .overlay(InstallerFocus.shape.stroke(Color.primary.opacity(0.1)))
             HStack {

@@ -6,7 +6,9 @@ const pulseMetrics = {
   contextTokens: ['上下文用量', '最近一次请求', 'tokens', 'M2 2.5h12v9H8l-4 3v-3H2ZM5 6h6M5 8.5h3'],
   context: ['上下文占用率', '当前会话', '%', 'M6 2a6 6 0 1 0 8 8H6ZM9 1.5V7h5.5A5.5 5.5 0 0 0 9 1.5Z'],
   input: ['输入量', '最近一次请求', 'tokens', 'M8 14V2m-5 5 5-5 5 5'],
-  output: ['输出量', '本轮累计', 'tokens', 'M8 2v12m-5-5 5 5 5-5']
+  output: ['输出量', '本轮累计', 'tokens', 'M8 2v12m-5-5 5 5 5-5'],
+  turns: ['对话轮数', '当前会话，含进行中和已中断的轮次', '', 'M2 5h12l-3-3M14 11H2l3 3'],
+  compactions: ['上下文压缩次数', '当前会话', '', 'M2 2l4.5 4.5M2 6.5h4.5V2M14 14l-4.5-4.5M14 9.5H9.5V14']
 };
 const pulseFields = Object.keys(pulseMetrics);
 
@@ -248,8 +250,9 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @media (max-width:204px) { .card header { font-size:11px; } .reading .tokens { display:none; } }
       .compact { display:none; }
       @container (max-width:840px) { .pulse { --preferred:644px; } .suffix { display:none; } .unit { --pad:6px; } }
-      @container (max-width:765px) { .unit { --pad:5px; gap:4px; } }
-      @container (max-width:715px) { .pulse { --preferred:524px; } .pulse:not(.custom) .io { display:none; } }
+      @container (max-width:765px) { .pulse { --preferred:524px; } .unit { --pad:5px; gap:4px; }
+        .pulse:not(.custom) .io { display:none; } }
+      @container (max-width:655px) { .pulse:not(.custom) .counter { display:none; } }
       @container (max-width:585px) { .pulse { --preferred:456px; }
         .pulse:not(.custom) .count { display:none; }
         .pulse:not(.custom) .context button:not([data-icon]) .mark[data-progress] { display:block; }
@@ -265,6 +268,8 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       /* In a custom order the leftmost fields have priority, regardless of metric. */
       .pulse.custom { --content:max(var(--art, 308px), var(--fields-width)); }
       .companions[data-variant^="all"] + .pulse { --art:min(510px, 58cqi + 26px); }
+      @container (max-width:885px) { .custom .unit:nth-child(n+10) { display:none; } }
+      @container (max-width:805px) { .custom .unit:nth-child(n+9) { display:none; } }
       @container (max-width:745px) { .custom .unit:nth-child(n+8) { display:none; } }
       @container (max-width:675px) { .custom .unit:nth-child(n+7) { display:none; } }
       @container (max-width:595px) { .custom .unit:nth-child(n+6) { display:none; } }
@@ -274,8 +279,8 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @container (max-width:385px) { .custom .unit:nth-child(n+4) { display:none; } }
       @container (max-width:295px) { .custom .unit:nth-child(n+3) { display:none; } }
       @container (max-width:205px) { .custom .unit:nth-child(n+2) { display:none; } }
-      @container (max-width:920px) { .expanded .unit button { padding-inline:3px; gap:3px; } .expanded .suffix { display:none; } }
-      @container (max-width:765px) { .expanded .unit button { font-size:11px; padding-inline:2px; } }
+      @container (max-width:990px) { .expanded .unit button { padding-inline:3px; gap:3px; } .expanded .suffix { display:none; } }
+      @container (max-width:845px) { .expanded .unit button { font-size:11px; padding-inline:2px; } }
     `;
     const box = doc.createElement('div');
     box.className = 'meter';
@@ -333,6 +338,12 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     label(incoming, '', 'value input');
     label(outgoing, '');
     label(outgoing, '', 'value output');
+    const turns = unit('counter', '对话轮数', 'turns');
+    label(turns, '轮次');
+    label(turns, '', 'value turns');
+    const compactions = unit('counter', '上下文压缩次数', 'compactions');
+    label(compactions, '压缩');
+    label(compactions, '', 'value compactions');
   }
 
   bar.parentElement.hidden = false;
@@ -459,6 +470,10 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
   update('occupied', percent(context), tones.context);
   update('input', tokens(input), valid(input) ? '' : 'empty');
   update('output', tokens(output), valid(output) ? '' : 'empty');
+  for (const key of ['turns', 'compactions']) {
+    const value = data[key];
+    update(key, valid(value) ? String(value) : '—', valid(value) ? '' : 'empty');
+  }
 }
 
 function pulseDetails(root) {

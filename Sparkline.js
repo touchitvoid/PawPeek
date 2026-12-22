@@ -3,8 +3,7 @@ class PulseHistory {
   static nextGradient = 0;
 
   constructor() {
-    const keys = ['tps', 'firstReplyMs', 'cache', 'sessionTokens', 'contextTokens', 'context', 'input', 'output'];
-    this.samples = new Map(keys.map(key => [key, []]));
+    this.samples = new Map(pulseFields.map(key => [key, []]));
   }
 
   record(data) {

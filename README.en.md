@@ -29,13 +29,13 @@ PawPeek follows your system language by default. It supports English, Simplified
 
 ## Make it yours
 
-**Used** shows total tokens used in this session. **Ctx** shows how much of the context window is in use. Hover over a metric to see its trend, or choose **Charts → On click** to open charts with a click.
+**Used** shows total tokens used in this session. **Ctx** shows how much of the context window is in use. **Turns** includes ongoing and interrupted turns. **Compacts** counts context compactions in this session. Hover over a metric to see its trend, or choose **Charts → On click** to open charts with a click.
 
-- Open **Fields** to choose from eight metrics and drag them into order. Click **Style…** to change labels, icons, and colors. Narrow windows hide some metrics.
+- Open **Fields** to choose from ten metrics and drag them into order. Click **Style…** to change labels, icons, and colors. Narrow windows hide some metrics.
 - Open **Companions** to change groups, size, or expressions. To match the preview, choose **All** (11 companions) and set the size to 125%. Turn off **Usage bar** to keep just the companions.
 
 <p>
-  <img src="assets/settings.png" width="53%" alt="PawPeek on macOS with all companions and all eight metrics enabled">
+  <img src="assets/settings.png" width="53%" alt="PawPeek on macOS with all companions and eight metrics enabled">
   <img src="assets/companions.png" width="43%" alt="macOS companion picker with all 11 selected at 125% size">
 </p>
 

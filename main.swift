@@ -28,7 +28,7 @@ enum PopupTrigger: String {
 }
 
 enum MeterField: String, CaseIterable, Encodable {
-    case tps, firstReplyMs, cache, sessionTokens, contextTokens, context, input, output
+    case tps, firstReplyMs, cache, sessionTokens, contextTokens, context, input, output, turns, compactions
 
     var dynamic: Bool { self == .cache || self == .contextTokens || self == .context }
     var limits: (low: Int, high: Int) { self == .cache ? (50, 90) : (70, 90) }
@@ -43,6 +43,8 @@ enum MeterField: String, CaseIterable, Encodable {
         case .context: return (tr("上下文占用率"), tr("上下文"), "63%")
         case .input: return (tr("输入量"), tr("输入"), "8k")
         case .output: return (tr("输出量"), tr("输出"), "1k")
+        case .turns: return (tr("对话轮数"), tr("轮次"), "13")
+        case .compactions: return (tr("上下文压缩次数"), tr("压缩"), "3")
         }
     }
 }

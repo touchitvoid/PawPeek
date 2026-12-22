@@ -591,12 +591,12 @@ func runInstaller(home string, launch bool) error {
 	add("BUTTON", "重置勾选与排序", button, resetID, body, 224, 20, 120, 32)
 	add("STATIC", "勾选要显示的字段，拖动调整顺序。最上方的字段显示在最左侧。", 0, 0, body, 24, 54, 436, 36)
 	for i := range t.fieldRows {
-		y := 90 + 44*i
-		t.fieldRows[i] = add("BUTTON", "", button, fieldID+uintptr(i), body, 24, y, 346, 38)
-		t.styleButtons[i] = add("BUTTON", "样式…", button, styleRowID+uintptr(i), body, 378, y, 82, 38)
-		t.fieldBounds[i] = image.Rect(int(scale(24)), int(scale(y-3)), int(scale(24)+scale(346)), int(scale(y+41)))
+		y := 90 + 36*i
+		t.fieldRows[i] = add("BUTTON", "", button, fieldID+uintptr(i), body, 24, y, 346, 32)
+		t.styleButtons[i] = add("BUTTON", "样式…", button, styleRowID+uintptr(i), body, 378, y, 82, 32)
+		t.fieldBounds[i] = image.Rect(int(scale(24)), int(scale(y-2)), int(scale(24)+scale(346)), int(scale(y+34)))
 	}
-	t.fieldSummary = add("STATIC", "", 0, 0, body, 24, 446, 436, 24)
+	t.fieldSummary = add("STATIC", "", 0, 0, body, 24, 454, 436, 24)
 
 	controls = &t.editor.controls
 	t.editor.controls = append(t.editor.controls, done)

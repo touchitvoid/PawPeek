@@ -184,7 +184,7 @@ func (t *installer) loadStyle() {
 	send := user.NewProc("SendMessageW")
 	send.Call(e.icon, 0x14b, 0, 0) // CB_RESETCONTENT
 	icons := []string{tr("自动"), tr("不显示图标")}
-	for i, name := range [...]string{"波形", "秒表", "缓存", "叠层", "对话框", "饼图", "上箭头", "下箭头"} {
+	for i, name := range [...]string{"波形", "秒表", "缓存", "叠层", "对话框", "饼图", "上箭头", "下箭头", "双向箭头", "向内箭头"} {
 		if contextField && defaultFields[i].Key == "context" {
 			name = "进度环"
 		}

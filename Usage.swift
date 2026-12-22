@@ -5,6 +5,16 @@ struct Session {
     let id: String
     let file: URL
     var indexedTokens = 0
+    var root: URL?
+
+    // Resumed threads can append a session UUID after the thread ID.
+    fileprivate static func segmentID(_ file: URL, thread: String) -> String? {
+        let parts = file.deletingPathExtension().lastPathComponent.split(separator: "_", maxSplits: 1, omittingEmptySubsequences: false)
+        guard file.pathExtension == "jsonl", parts[0] == thread || parts[0].hasSuffix("-" + thread) else { return nil }
+        if parts.count == 1 { return thread }
+        let suffix = String(parts[1])
+        return UUID(uuidString: suffix) == nil ? nil : suffix
+    }
 
     // Prefer the visible thread ID. Older client views expose only the title.
     static func find(key: String, home: URL) -> Session? {
@@ -29,13 +39,9 @@ struct Session {
         let file = URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath()
         let indexedTokens = Int(sqlite3_column_int64(query, 2))
         let root = home.appendingPathComponent("sessions").resolvingSymlinksInPath()
-        // Resumed threads can append a session UUID after the thread ID.
-        let parts = file.deletingPathExtension().lastPathComponent.split(separator: "_", maxSplits: 1, omittingEmptySubsequences: false)
         guard sqlite3_step(query) == SQLITE_DONE, file.path.hasPrefix(root.path + "/"),
-              file.pathExtension == "jsonl", UUID(uuidString: id) != nil,
-              parts[0] == id || parts[0].hasSuffix("-" + id),
-              parts.count == 1 || UUID(uuidString: String(parts[1])) != nil else { return nil }
-        return Session(id: id, file: file, indexedTokens: indexedTokens)
+              UUID(uuidString: id) != nil, segmentID(file, thread: id) != nil else { return nil }
+        return Session(id: id, file: file, indexedTokens: indexedTokens, root: root)
     }
 }
 
@@ -44,7 +50,7 @@ private let clockFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: tr
 
 struct Usage: Encodable {
     private enum CodingKeys: String, CodingKey {
-        case tps, firstReplyMs, firstTokenMs, cache, context, contextTokens, window, sessionTokens, input, output
+        case tps, firstReplyMs, firstTokenMs, cache, context, contextTokens, window, sessionTokens, input, output, turns, compactions
     }
     private var start: Date?
     private(set) var tps: Double?
@@ -56,19 +62,30 @@ struct Usage: Encodable {
     fileprivate(set) var sessionTokens: Int?
     private(set) var input: Int?
     private(set) var output: Int?
+    fileprivate(set) var turns: Int? = 0
+    fileprivate(set) var compactions: Int? = 0
+    private var turnIDs = Set<String>()
     private var turn: String?
     private var window: Int?
     private var lastResponse: String?
     private var hasTurnUsage = false
     private var previousOutput: Int?
 
-    mutating func read(_ line: Data, thread: String) {
-        guard line.count < 2_000_000 else { return }
+    mutating func read(_ line: Data, thread: String, countsOnly: Bool = false) {
         let head = String(decoding: line.prefix(220), as: UTF8.self)
-        guard head.contains("\"token_usage_record\"") || head.contains("\"event_msg\""),
+        // Compacted records can exceed the line limit. Only inspect the top-level type.
+        if head.contains("\"compacted\""), let type = head.range(of: "\"type\""),
+           head[type.upperBound...].drop(while: { $0 == ":" || $0.isWhitespace }).hasPrefix("\"compacted\"") {
+            compactions? += 1
+            return
+        }
+        guard line.count < 2_000_000, !countsOnly || head.contains("\"task_started\""),
+              head.contains("\"token_usage_record\"") || head.contains("\"event_msg\""),
               let event = (try? JSONSerialization.jsonObject(with: line)) as? Fields,
               let data = event["payload"] as? Fields,
               let stamp = event["timestamp"] as? String, let time = try? clockFormat.parse(stamp) else { return }
+        let isStart = event["type"] as? String == "event_msg" && data["type"] as? String == "task_started"
+        guard !countsOnly || isStart else { return }
         let id = data["turn_id"] as? String
         let usage: Fields?
         let cumulative: Fields?
@@ -87,7 +104,10 @@ struct Usage: Encodable {
         } else {
             guard event["type"] as? String == "event_msg", let kind = data["type"] as? String else { return }
             if let source = data["thread_id"] as? String, source != thread { return }
-            if kind == "task_started" {
+            if isStart {
+                let key = id ?? ""
+                if key.isEmpty || turnIDs.insert(key).inserted { turns? += 1 }
+                if countsOnly { return }
                 if let id, id == turn { return }
                 // Retain the last request and its cumulative counter across turn boundaries.
                 tps = nil
@@ -187,6 +207,7 @@ final class LogReader {
     private var path: URL?
     private var sessionTokens = 0
     private var offset: UInt64 = 0
+    private var usageOffset: UInt64 = 0
     private var inode: UInt64 = 0
     private var pending = Data()
     private var usage = Usage()
@@ -206,10 +227,47 @@ final class LogReader {
                 (error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile) {
             path = nil
             result = Usage()
+            result.turns = nil
+            result.compactions = nil
         }
         sessionTokens = max(sessionTokens, result.sessionTokens ?? 0)
         if sessionTokens > 0 { result.sessionTokens = sessionTokens }
         return result
+    }
+
+    private func readHistory(_ target: Session, file: FileHandle, end: UInt64) {
+        func metadata(_ file: FileHandle, end: UInt64) -> Fields? {
+            guard let bytes = try? file.read(upToCount: Int(min(end, 2_000_000))),
+                  let newline = bytes.range(of: Data([10]))?.lowerBound,
+                  let event = (try? JSONSerialization.jsonObject(with: bytes[..<newline])) as? Fields,
+                  event["type"] as? String == "session_meta", let data = event["payload"] as? Fields,
+                  data["id"] as? String == target.id else { return nil }
+            return data
+        }
+        guard let root = target.root, target.file.lastPathComponent.contains("_"),
+              var base = metadata(file, end: end)?["history_base"] as? Fields,
+              let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                           options: [.skipsHiddenFiles]) else { return }
+        var segments = [String: URL]()
+        for case let url as URL in files where url != target.file && url.lastPathComponent.contains(target.id) {
+            let relative = String(url.path.dropFirst(root.path.count + 1))
+            guard relative.range(of: #"^[0-9]{4}/[0-9]{2}/[0-9]{2}/[^/]+$"#, options: .regularExpression) != nil,
+                  let key = Session.segmentID(url, thread: target.id), url.resolvingSymlinksInPath().path == url.path,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            segments[key] = url
+        }
+        // Each link inherits only the recorded prefix, even if its parent was later extended.
+        while let key = base["thread_id"] as? String, let limit = base["end_byte_offset"] as? UInt64,
+              let url = segments.removeValue(forKey: key), let previous = try? FileHandle(forReadingFrom: url) {
+            defer { try? previous.close() }
+            guard let meta = metadata(previous, end: limit) else { break }
+            pending.removeAll()
+            offset = 0
+            usageOffset = limit
+            try? advance(previous, end: limit, thread: target.id)
+            guard key != target.id, let next = meta["history_base"] as? Fields else { break }
+            base = next
+        }
     }
 
     private func readLog(_ target: Session) throws -> Usage {
@@ -220,6 +278,7 @@ final class LogReader {
         let end = UInt64(info.st_size)
         if target.file != path || offset > end || inode != info.st_ino {
             usage = Usage()
+            readHistory(target, file: file, end: end)
             pending.removeAll()
             // Start close to the last turn even in a large, long-lived conversation.
             let marker = Data("\"type\":\"task_started\"".utf8)
@@ -245,27 +304,36 @@ final class LogReader {
                     break
                 }
             }
-            offset = cursor
+            // Count earlier turns and compactions without replaying old token usage.
+            usageOffset = cursor
+            offset = 0
             path = target.file
             inode = info.st_ino
         }
+        try advance(file, end: end, thread: target.id)
+        return usage
+    }
+
+    private func advance(_ file: FileHandle, end: UInt64, thread: String) throws {
         try file.seek(toOffset: offset)
+        let lineBreak = Data([10])
         while offset < end {
-            guard let bytes = try file.read(upToCount: Int(min(end - offset, 256 * 1024))), !bytes.isEmpty else { break }
+            let countsOnly = offset < usageOffset
+            let limit = countsOnly ? usageOffset : end
+            guard let bytes = try file.read(upToCount: Int(min(limit - offset, 256 * 1024))), !bytes.isEmpty else { break }
             offset += UInt64(bytes.count)
             var start = bytes.startIndex
-            while let newline = bytes[start...].firstIndex(of: 10) {
+            while let newline = bytes.range(of: lineBreak, in: start..<bytes.endIndex)?.lowerBound {
                 if pending.isEmpty {
-                    usage.read(bytes[start..<newline], thread: target.id)
+                    usage.read(bytes[start..<newline], thread: thread, countsOnly: countsOnly)
                 } else {
                     pending.append(bytes[start..<newline])
-                    usage.read(pending, thread: target.id)
+                    usage.read(pending, thread: thread, countsOnly: countsOnly)
                     pending.removeAll()
                 }
                 start = newline + 1
             }
             if pending.count < 2_000_000 { pending.append(bytes[start...]) }
         }
-        return usage
     }
 }

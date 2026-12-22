@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -164,6 +167,79 @@ func handlePath(file *os.File) string {
 	}
 }
 
+type historyBase struct {
+	Thread string `json:"thread_id"`
+	End    int64  `json:"end_byte_offset"`
+}
+
+func (s session) historyBase(file *os.File, end int64) (historyBase, bool) {
+	var meta struct {
+		Type    string
+		Payload struct {
+			ID   string
+			Base historyBase `json:"history_base"`
+		}
+	}
+	reader := io.NewSectionReader(file, 0, min(end, maxLogLine))
+	err := json.NewDecoder(reader).Decode(&meta)
+	return meta.Payload.Base, err == nil && meta.Type == "session_meta" && meta.Payload.ID == s.id
+}
+
+func (s session) history(root string, file *os.File) usage {
+	_, current, resumed := strings.Cut(strings.TrimSuffix(filepath.Base(s.path), ".jsonl"), "_")
+	if !resumed {
+		return usage{}
+	}
+	base, ok := s.historyBase(file, maxLogLine)
+	if !ok || base.End <= 0 || !sessionUUID.MatchString(base.Thread) {
+		return usage{}
+	}
+	paths := make(map[string]string)
+	const pair = "[0-9][0-9]"
+	matches, _ := fs.Glob(os.DirFS(root), pair+pair+"/"+pair+"/"+pair+"/*"+s.id+"*.jsonl")
+	for _, name := range matches {
+		path := filepath.Join(root, name)
+		if !s.validPath(root, path) {
+			continue
+		}
+		_, id, resumed := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".jsonl"), "_")
+		if !resumed {
+			id = s.id
+		}
+		paths[id] = path
+	}
+	delete(paths, current)
+	// Follow only inherited byte ranges. A parent may have continued independently.
+	var counts usage
+	for base.End > 0 && paths[base.Thread] != "" {
+		path := paths[base.Thread]
+		delete(paths, base.Thread)
+		parent, err := os.Open(path)
+		if err != nil {
+			break
+		}
+		info, err := parent.Stat()
+		if err != nil || !info.Mode().IsRegular() || !strings.EqualFold(handlePath(parent), path) {
+			parent.Close()
+			break
+		}
+		end := min(info.Size(), base.End)
+		base, ok = s.historyBase(parent, end)
+		if !ok {
+			parent.Close()
+			break
+		}
+		log := usageLog{usage: counts, usageFrom: end}
+		err = log.advance(parent, end, s.id)
+		parent.Close()
+		counts = log.usage
+		if err != nil {
+			break
+		}
+	}
+	return counts
+}
+
 type sessionReader struct {
 	home, key  string
 	nextLookup time.Time
@@ -220,7 +296,8 @@ func (r *sessionReader) read(home, key string) any {
 	}
 	defer dir.Close()
 	// Validate the open handles as well, including junctions replaced between polls.
-	if !s.validPath(handlePath(dir), handlePath(file)) {
+	root = handlePath(dir)
+	if !s.validPath(root, handlePath(file)) {
 		return nil
 	}
 	info, err := file.Stat()
@@ -232,7 +309,7 @@ func (r *sessionReader) read(home, key string) any {
 		if err != nil {
 			return nil
 		}
-		r.log = usageLog{offset: offset}
+		r.log = usageLog{usage: s.history(root, file), usageFrom: offset}
 		r.info = info
 	}
 	if r.log.advance(file, info.Size(), s.id) != nil {

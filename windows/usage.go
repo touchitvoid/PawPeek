@@ -57,6 +57,8 @@ type usageStats struct {
 	SessionTokens *int64   `json:"sessionTokens,omitempty"`
 	Input         *int64   `json:"input,omitempty"`
 	Output        *int64   `json:"output,omitempty"`
+	Turns         *int64   `json:"turns,omitempty"`
+	Compactions   *int64   `json:"compactions,omitempty"`
 }
 
 type usage struct {
@@ -65,6 +67,7 @@ type usage struct {
 	turn, lastResponse *string
 	hasTurnUsage       bool
 	previousOutput     *int64
+	seenTurns          map[string]struct{}
 }
 
 func (u *usage) updateContext() {
@@ -75,8 +78,19 @@ func (u *usage) updateContext() {
 	}
 }
 
-func (u *usage) read(line []byte, thread string) {
+func (u *usage) read(line []byte, thread string, countsOnly bool) {
 	head := line[:min(220, len(line))]
+	// A compacted record can contain megabytes of replacement history.
+	if bytes.Contains(head, []byte(`"compacted"`)) {
+		_, value, _ := bytes.Cut(head, []byte(`"type"`))
+		if bytes.HasPrefix(bytes.TrimLeft(value, ": \t"), []byte(`"compacted"`)) {
+			*u.Compactions++
+			return
+		}
+	}
+	if countsOnly && !bytes.Contains(head, []byte(`"task_started"`)) {
+		return
+	}
 	if !bytes.Contains(head, []byte(`"token_usage_record"`)) && !bytes.Contains(head, []byte(`"event_msg"`)) {
 		return
 	}
@@ -86,6 +100,9 @@ func (u *usage) read(line []byte, thread string) {
 	}
 	p, stamp := &event.Payload, event.Timestamp
 	if p.Thread != nil && *p.Thread != thread {
+		return
+	}
+	if countsOnly && (event.Type != "event_msg" || p.Type != "task_started") {
 		return
 	}
 	sameTurn := u.turn != nil && p.Turn != nil && *u.turn == *p.Turn
@@ -106,7 +123,13 @@ func (u *usage) read(line []byte, thread string) {
 		}
 	case "event_msg":
 		if p.Type == "task_started" {
-			if sameTurn {
+			if p.Turn == nil || *p.Turn == "" {
+				*u.Turns++
+			} else if _, seen := u.seenTurns[*p.Turn]; !seen {
+				u.seenTurns[*p.Turn] = struct{}{}
+				*u.Turns++
+			}
+			if countsOnly || sameTurn {
 				return
 			}
 			// Keep the previous request and cumulative count to reject delayed mirrors.
@@ -256,12 +279,17 @@ func usageOffset(file io.ReaderAt, end int64) (int64, error) {
 
 type usageLog struct {
 	usage
+	usageFrom int64
 	offset    int64
 	pending   []byte
 	oversized bool
 }
 
 func (l *usageLog) advance(file io.ReaderAt, end int64, thread string) error {
+	if l.seenTurns == nil {
+		l.seenTurns = make(map[string]struct{})
+		l.Turns, l.Compactions = new(int64), new(int64)
+	}
 	if end == l.offset {
 		return nil
 	}
@@ -281,16 +309,14 @@ func (l *usageLog) advance(file io.ReaderAt, end int64, thread string) error {
 		if len(l.pending)+len(part) >= maxLogLine {
 			l.oversized = true
 		}
-		if !l.oversized {
-			if err != nil || len(l.pending) != 0 {
-				l.pending = append(l.pending, part...)
-				part = l.pending
-			}
-			if err == nil {
-				l.usage.read(part, thread)
-			}
+		if l.oversized {
+			part = l.pending[:min(220, len(l.pending))]
+		} else if err != nil || len(l.pending) != 0 {
+			l.pending = append(l.pending, part...)
+			part = l.pending
 		}
 		if err == nil {
+			l.usage.read(part, thread, l.offset <= l.usageFrom)
 			l.pending, l.oversized = nil, false
 		}
 	}
