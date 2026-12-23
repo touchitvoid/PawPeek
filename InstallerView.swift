@@ -694,6 +694,9 @@ private struct CompanionChooser: View {
                 CompanionIcon()
                 Text(tr("AI 娘选择")).font(.system(size: 18, weight: .semibold))
                 Spacer()
+                Toggle("Live2D (GPT)", isOn: $controller.live2D)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .padding(.trailing, 8)
                 Button(tr("完成")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }

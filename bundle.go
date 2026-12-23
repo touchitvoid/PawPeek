@@ -16,8 +16,14 @@ var layout string
 //go:embed Sparkline.js
 var sparkline string
 
+//go:embed Live2D.js
+var live2D string
+
 //go:embed Pixel.js
 var meter string
+
+//go:embed GptDragon.webp
+var GPTDragon []byte
 
 //go:embed Companions.webp
 var companions []byte
@@ -65,13 +71,14 @@ var DroolCuts = map[string][]int{
 var UpdatePublicKey string
 
 func Script() string {
-	art := make(map[string]string, len(CompanionArt)+len(DroolArt))
+	art := make(map[string]string, len(CompanionArt)+len(DroolArt)+1)
+	art["dragon"] = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(GPTDragon)
 	for name, data := range CompanionArt {
 		art[name] = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(data)
 		art[name+"Drool"] = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(DroolArt[name])
 	}
 	images, _ := json.Marshal(art)
-	return "(() => {\n" + layout + "\n" + sparkline + "\n" + meter +
+	return "(() => {\n" + layout + "\n" + sparkline + "\n" + live2D + "\n" + meter +
 		"\nconst meterLocales = " + Locales + ";\nconst companionArt = " + string(images) +
 		";\ninstallPulse(); return !!globalThis.pawPeek; })()"
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"golang.org/x/image/webp"
 	bundle "pawpeek"
 )
 
@@ -38,9 +40,11 @@ func main() {
 		size := image.Pt(288, 46)
 		_, artErr := companionPreviews(size, bundle.CompanionArt)
 		_, droolErr := companionPreviews(size, bundle.DroolArt)
-		if iconErr != nil || artErr != nil || droolErr != nil || appName == "" || !stableVersion.MatchString(version) ||
+		_, dragonErr := webp.Decode(bytes.NewReader(bundle.GPTDragon))
+		if iconErr != nil || artErr != nil || droolErr != nil || dragonErr != nil || appName == "" || !stableVersion.MatchString(version) ||
 			!strings.Contains(pulseScript, "function installPulse(") ||
 			!strings.Contains(pulseScript, "class PulseHistory") ||
+			!strings.Contains(pulseScript, "function liveDragon(") ||
 			!strings.Contains(pulseScript, "function renderPulse(") ||
 			!strings.Contains(pulseScript, "data:image/webp;base64,UklGR") ||
 			!sqliteAvailable() {

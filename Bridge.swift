@@ -40,7 +40,7 @@ final class Bridge {
 
     private func installationScript() throws -> String {
         if let script { return script }
-        let code = try ["InlineLayout.js", "Sparkline.js", "Pixel.js"].map {
+        let code = try ["InlineLayout.js", "Sparkline.js", "Live2D.js", "Pixel.js"].map {
             try String(contentsOf: resources.appendingPathComponent($0), encoding: .utf8)
         }.joined(separator: "\n")
         let art = try companionFiles.mapValues { file in
@@ -89,7 +89,7 @@ final class Bridge {
     }
 
     private func update(_ page: Page, status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
-                        fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, upgrade: inout String?,
+                        fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool, upgrade: inout String?,
                         changed: inout Bool, retry: Bool = true) throws -> Bool {
         let now = Date()
         if fields.isEmpty {
@@ -107,7 +107,7 @@ final class Bridge {
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
         let fieldsJSON = String(decoding: try encoder.encode(fields), as: UTF8.self)
         let stylesJSON = String(decoding: try encoder.encode(styles), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON),\(stylesJSON),\(companionScale),'\(language)')"
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON),\(stylesJSON),\(companionScale),'\(language)',\(live2D))"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
         }
@@ -125,7 +125,7 @@ final class Bridge {
             // Resolve the new thread immediately, bounded even during rapid navigation.
             if retry && !current.isEmpty && !fields.isEmpty {
                 return try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
-                                  fields: fields, styles: styles, companionScale: companionScale,
+                                  fields: fields, styles: styles, companionScale: companionScale, live2D: live2D,
                                   upgrade: &upgrade, changed: &changed, retry: false)
             }
             return fields.isEmpty && mounted
@@ -134,7 +134,7 @@ final class Bridge {
     }
 
     func refresh(status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
-                 fields: [MeterField], styles: [String: FieldStyle], companionScale: Int) throws -> (count: Int, upgrade: String?, changed: Bool) {
+                 fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool) throws -> (count: Int, upgrade: String?, changed: Bool) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
@@ -151,7 +151,7 @@ final class Bridge {
                 let page = try pages[id] ?? attach(to: id)
                 pages[id] = page
                 if try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
-                              fields: fields, styles: styles, companionScale: companionScale,
+                              fields: fields, styles: styles, companionScale: companionScale, live2D: live2D,
                               upgrade: &upgrade, changed: &changed) { count += 1 }
                 retries[id] = nil
             } catch {

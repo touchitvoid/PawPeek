@@ -22,6 +22,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
           node --check Pixel.js
+          node --check Live2D.js
           node --check Sparkline.js
           node --check InlineLayout.js
       - name: Build and verify disk image
@@ -29,6 +30,7 @@ jobs:
           ./scripts/package-macos.sh
           build/PawPeek.app/Contents/MacOS/PawPeek --self-check
           node --check build/PawPeek.app/Contents/Resources/Pixel.js
+          node --check build/PawPeek.app/Contents/Resources/Live2D.js
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.event_name == 'push' && github.ref_type == 'tag'
         with:

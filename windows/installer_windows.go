@@ -117,6 +117,7 @@ const (
 	scaleID        = 180
 	resetScaleID   = 181
 	languageID     = 182
+	liveToggleID   = 183
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
@@ -173,6 +174,7 @@ type installer struct {
 	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
 	companions                                                 atomic.Value // resolved artwork key for the pipe
 	companionScale                                             atomic.Uint32
+	live2D                                                     atomic.Bool
 	visibleBar                                                 atomic.Pointer[barSnapshot]
 	popupTrigger                                               atomic.Uint32
 	settingsChanged                                            chan struct{}
@@ -450,6 +452,7 @@ func runInstaller(home string, launch bool) error {
 		t.doubaoStyle = style
 	}
 	t.droolMask = readSetting(settingsKey, "DroolMask", 0) & ((1 << len(companionNames)) - 1)
+	t.live2D.Store(readSetting(settingsKey, "Live2D", 1) != 0)
 	percent := readSetting(settingsKey, "CompanionScale", 100)
 	if percent < minCompanionScale || percent > maxCompanionScale || (percent-minCompanionScale)%companionScaleStep != 0 {
 		percent = 100
@@ -562,7 +565,8 @@ func runInstaller(home string, launch bool) error {
 	t.action = add("BUTTON", "", button, actionID, bold, 270, 428, 190, 38)
 
 	controls = &t.pickerControls
-	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 240, 34)
+	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 170, 34)
+	add("BUTTON", "Live2D (GPT)", button, liveToggleID, body, 202, 16, 142, 32)
 	done := add("BUTTON", "完成", button, doneID, body, 352, 16, 108, 32)
 	add("STATIC", "AI 娘大小", 0, 0, bold, 24, 60, 112, 22)
 	t.scalePicker = add("COMBOBOX", "", 0x210003, scaleID, body, 140, 58, 204, 246)
@@ -914,6 +918,16 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			t.applyDataBar(true)
 		case restoreArtID:
 			t.setDroolMask(0)
+		case liveToggleID:
+			value := uint32(0)
+			if !t.live2D.Load() {
+				value = 1
+			}
+			t.live2D.Store(value != 0)
+			t.refreshSettings(true)
+			if !writeSetting("Live2D", value) {
+				showMessage(window, tr("无法保存 Live2D 设置，仅本次生效。"))
+			}
 		case scaleID, resetScaleID:
 			send := user.NewProc("SendMessageW")
 			percent := uint32(100)
@@ -1135,11 +1149,14 @@ func (t *installer) drawButton(item uintptr) {
 	} else if button.id == pickerID && t.pickerIcon != nil {
 		drawPreview(dc, bg, t.pickerIcon, t.pickerIcon.Bounds().Size(), int(r.bottom), int(r.bottom)/2)
 		label.left = r.bottom * 3 / 2
-	} else if button.id == barID {
+	} else if button.id == barID || button.id == liveToggleID {
 		h := uintptr(r.bottom)
-		x := h * 5 / 4
+		x, enabled := h*5/4, !t.bar.Hidden
+		if button.id == liveToggleID {
+			x, enabled = h/3, t.live2D.Load()
+		}
 		track, offset := uintptr(0x888888), h/16
-		if !t.bar.Hidden {
+		if enabled {
 			track, offset = 0xd14f6b, h*9/16
 		}
 		gdi.NewProc("SetDCBrushColor").Call(dc, track)

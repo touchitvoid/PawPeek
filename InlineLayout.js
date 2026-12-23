@@ -1,4 +1,5 @@
 const threadMarker = "[data-response-update-thread]";
+const activityMarker = '[role="status"][data-shimmer-visibility-root],[role="status"][data-response-starting]';
 const threadUUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const composerSurface = '[data-composer-radius-variant],[data-composer-surface-variant],[class*="ComposerLayoutRoot-"]';
 const aboveRail = '[data-composer-rail][data-composer-rail-placement="above"]';
@@ -32,13 +33,34 @@ function pulseTimerBottom(host) {
     return pill && pulseVisible(pill) ? pill.getBoundingClientRect().bottom : -Infinity;
 }
 
+function pulseThinking(host, thread) {
+    const root = host.closest("[data-request-input-activity-root]") || host.ownerDocument;
+    for (const status of root.querySelectorAll(activityMarker)) {
+        const owner = status.closest(threadMarker)?.dataset.responseUpdateThread;
+        if (threadUUID.test(owner) && threadUUID.test(thread) && owner.toLowerCase() !== thread) continue;
+        if (!pulseVisible(status)) continue;
+        // Codex marks its thinking and thinking-pause lines as non-selectable.
+        // Tool progress shares the same status element, but has a selectable title.
+        if (status.hasAttribute("data-shimmer-visibility-root") &&
+            status.classList.contains("select-none") && status.querySelector("[data-activity-title]")) return true;
+        if (status.hasAttribute("data-response-starting")) {
+            // The initial label may also say "Starting chat". Ignore old labels
+            // and the extra copy rendered for the shimmer animation.
+            const label = status.cloneNode(true);
+            label.querySelectorAll('[aria-hidden="true"],[inert],[hidden]').forEach(node => node.remove());
+            if (/^(正在思考|思考中|Thinking|생각\s*중)[.…。]*$/i.test(label.textContent.trim())) return true;
+        }
+    }
+    return false;
+}
+
 function attachPulse(render) {
     const host = document.createElement("div");
     host.setAttribute("data-paw-peek", "");
     host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;pointer-events:none!important";
     const shadow = host.attachShadow({ mode: "open" });
     let thread = null, pending = null, details = null, disposed = false, artOnly = false;
-    let scheduled = null, rendered = null;
+    let scheduled = null, rendered = null, dragon = null;
 
     function syncFocus() {
         const editor = document.activeElement;
@@ -93,6 +115,11 @@ function attachPulse(render) {
         thread = null;
         pending = null;
         details?.reset();
+        if (dragon) {
+            dragon.dispose();
+            dragon = null;
+            shadow.querySelector(".companions")?.removeAttribute("data-selection");
+        }
         host.remove();
     }
 
@@ -105,6 +132,7 @@ function attachPulse(render) {
         const row = composerRow();
         if (!row) {
             details?.close();
+            dragon?.pause();
             return host.remove();
         }
         // The queue overlaps the top of the card. Keep the native rail and card adjacent.
@@ -121,8 +149,15 @@ function attachPulse(render) {
             else anchor.before(host);
             syncFocus();
         }
+        const data = pending?.data;
         if (pending !== null) {
-            render(shadow, pending.data, pending.variant, pending.fields, pending.styles);
+            const {live2D, variant} = pending;
+            if (dragon && (!live2D || variant !== dragon.variant)) {
+                dragon.dispose();
+                dragon = null;
+            }
+            if (live2D && !variant.startsWith("china")) dragon ??= liveDragon(shadow, variant);
+            render(shadow, data, variant, pending.fields, pending.styles, dragon);
             if (!artOnly) {
                 details ??= pulseDetails(shadow);
                 details.update(pending.data, pending.version, pending.trigger);
@@ -130,25 +165,33 @@ function attachPulse(render) {
             rendered = pending.signature;
             pending = null;
         }
+        const timer = artOnly || dragon ? pulseTimerBottom(host) : -Infinity;
+        dragon?.update(current, pulseThinking(host, current) ? "think" : Number.isFinite(timer) ? "work" : "idle", data);
         if (artOnly) {
             // Measure the unshifted wrapper so nested margins and row gaps never accumulate.
             const art = shadow.querySelector(".companions");
             const box = art.parentElement.getBoundingClientRect();
             const gap = pulseEdge(host) - box.bottom;
-            const overlap = pulseTimerBottom(host) - host.getBoundingClientRect().top - gap;
+            const overlap = timer - host.getBoundingClientRect().top - gap;
             art.style.translate = `0 ${gap}px`;
             host.style.paddingTop = `${Math.min(box.height, Math.max(0, overlap))}px`;
         }
     }
 
-    const hasMarker = node => node.matches?.(threadMarker) || node.querySelector?.(threadMarker);
+    const hasMarker = node => {
+        const selector = dragon ? threadMarker + "," + activityMarker : threadMarker;
+        return node.matches?.(selector) || node.querySelector?.(selector);
+    };
     const observer = new MutationObserver(records => {
         if (scheduled !== null) return;
         if (records.some(record => {
             const node = record.target;
+            if (record.type === "characterData") return dragon && node.parentElement?.closest("[data-response-starting]");
             if (node === host) return false;
-            if (artOnly && host.parentElement?.contains(node) &&
-                (node.matches(composerSurface) || node.closest("[data-above-composer-portal]"))) return true;
+            if (dragon && (node.closest(activityMarker) || record.attributeName === "data-response-starting" ||
+                record.attributeName === "data-shimmer-visibility-root")) return true;
+            if ((artOnly || dragon) && host.parentElement?.contains(node) &&
+                ((artOnly && node.matches(composerSurface)) || node.closest("[data-above-composer-portal]"))) return true;
             if (record.type === "attributes") {
                 return record.attributeName === "data-response-update-thread" || node.contains(host) ||
                     (!host.isConnected && ["hidden", "inert", "aria-hidden"].includes(record.attributeName)) ||
@@ -162,13 +205,17 @@ function attachPulse(render) {
     function observe() {
         if (document.hidden || thread === null) return;
         observer.observe(document.documentElement, {
-            childList: true, subtree: true,
-            attributeFilter: ["data-response-update-thread", "hidden", "inert", "aria-hidden", "class", "style"]
+            childList: true, subtree: true, characterData: true,
+            attributeFilter: ["data-response-update-thread", "data-response-starting", "data-shimmer-visibility-root",
+                "hidden", "inert", "aria-hidden", "class", "style"]
         });
     }
 
     function visibilityChanged() {
-        if (document.hidden) return stopObserving();
+        if (document.hidden) {
+            dragon?.pause();
+            return stopObserving();
+        }
         if (thread === null) return;
         observe();
         sync();
@@ -177,7 +224,7 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans") {
+        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans", live2D = false) {
             if (disposed) return;
             const hideBar = fields?.length === 0;
             if (data == null || (!current && !hideBar)) return clear();
@@ -199,10 +246,10 @@ function attachPulse(render) {
             }
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
-                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles, language]);
+                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles, language, live2D]);
             // Download ticks only affect the update popover, not the meter or its history.
             if (signature === rendered && version?.busy && !hideBar) details?.progress(version);
-            pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, signature};
+            pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, live2D, signature};
             sync(current);
             const upgrade = details?.takeUpgrade();
             if (upgrade) rendered = null;
@@ -242,13 +289,13 @@ function installPulse() {
     const view = attachPulse(renderPulse);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language) {
+        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language, live2D) {
             const current = pulseThread();
             const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale, language);
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale, language, live2D);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");
@@ -258,7 +305,7 @@ function installPulse() {
             const edge = pulseEdge(host);
             const surface = artOnly ? edge : bar?.top;
             const mounted = !!(art?.height && art.width && !host.closest(composerSurface) &&
-                [...companions.children].every(image => image.tagName === "CANVAS" || image.naturalWidth) &&
+                [...companions.querySelectorAll("img")].every(image => image.naturalWidth) &&
                 art.bottom >= surface && art.bottom <= surface + 6 &&
                 (artOnly ? !bar?.height : bar?.height && bar.width && bar.bottom < edge) &&
                 pulseTimerBottom(host) <= art.top);

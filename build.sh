@@ -35,7 +35,7 @@ fi
 app="$work/$name.app"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
-cp Locales.json InlineLayout.js Sparkline.js Pixel.js Companions{,Global,China,ChinaSeed}{,Drool}.webp assets/DeepSeek.png "assets/$name.icns" "$app/Contents/Resources/"
+cp Locales.json InlineLayout.js Sparkline.js Live2D.js Pixel.js GptDragon.webp Companions{,Global,China,ChinaSeed}{,Drool}.webp assets/DeepSeek.png "assets/$name.icns" "$app/Contents/Resources/"
 cp "$sdk/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 ditto "$sdk/Sparkle.framework" "$framework"
 chmod -R a+rX "$framework" "$app/Contents/Resources/Sparkle-LICENSE.txt"

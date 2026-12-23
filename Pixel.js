@@ -60,19 +60,20 @@ function contextRing(svg, fraction) {
 }
 
 // The same character can occupy different slots in the classic and regional strips.
-function companionStrip(doc, group, mask) {
+function companionStrip(doc, group, mask, dragon) {
   const image = doc.createElement('img');
   image.alt = '';
   image.draggable = false;
   image.onerror = () => { image.hidden = true; };
   image.src = companionArt[group];
-  if (!mask) return image;
+  if (!mask && !dragon) return image;
 
   const [members, edges] = group === 'classic' ? [[0, 5, 1, 2, 3], [0, 270, 466, 637, 827, 1086]] :
     group === 'global' ? [[0, 1, 2, 3], [0, 255, 415, 597, 828]] :
     [[4, 5, 6, 7, 8, 9, 10], [0, 245, 400, 529, 669, 811, 960, 1164]];
-  if (!members.some(bit => mask & (1 << bit))) return image;
-
+  const overlay = members.some(bit => mask & (1 << bit));
+  if (!overlay && !dragon) return image;
+  // Live GPT also uses the comic face while thinking, independent of the saved expression.
   const layer = doc.createElement('img');
   layer.src = companionArt[group + 'Drool'];
   Promise.all([image.decode(), layer.decode()]).then(() => {
@@ -84,17 +85,22 @@ function companionStrip(doc, group, mask) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(image, 0, 0);
-    members.forEach((bit, i) => {
-      if (mask & (1 << bit)) ctx.rect(edges[i], 0, edges[i + 1] - edges[i], canvas.height);
-    });
-    ctx.clip();
-    ctx.drawImage(layer, 0, 0);
+    if (overlay) {
+      ctx.save();
+      members.forEach((bit, i) => {
+        if (mask & (1 << bit)) ctx.rect(edges[i], 0, edges[i + 1] - edges[i], canvas.height);
+      });
+      ctx.clip();
+      ctx.drawImage(layer, 0, 0);
+      ctx.restore();
+    }
     image.replaceWith(canvas);
+    dragon?.mount(ctx, layer, !!(mask & 2));
   }, () => {}); // Keep the original if the overlay can't be decoded.
   return image;
 }
 
-function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}) {
+function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, dragon = null) {
   const doc = shadowRoot.ownerDocument;
   const language = shadowRoot.host.lang || 'zh-Hans';
   const tr = pulseTranslator(language);
@@ -139,13 +145,18 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       .meter { container-type:inline-size; min-width:0; --scale:var(--paw-companion-scale, 1); }
       .companions { display:flex; align-items:flex-end; position:relative; z-index:1; pointer-events:none; user-select:none;
         width:max-content; max-width:calc(58cqi * var(--scale)); margin:0 auto clamp(-4px, -.75cqi, -2px); }
-      .companions > * { min-width:0; max-height:calc(58px * var(--scale)); }
+      .companions > :not(button) { min-width:0; max-height:calc(58px * var(--scale)); }
+      .companions .dragon { position:absolute; top:0; height:100%; translate:-50% 0; padding:0; }
+      /* The 276px wide drawing overhangs its 172px hit area on both sides. */
+      .dragon canvas { position:absolute; pointer-events:none; left:50%; translate:-50% 0; bottom:0;
+        width:calc(100% * 276 / 172); height:calc(100% * 300 / 240); }
       /* Only the original artwork has transparent padding above and below the faces. */
       .companions[data-variant="classic"] { --width:clamp(184px, 46cqi, 252px);
         width:calc(min(var(--width), 100% - 68px) * var(--scale)); max-width:calc(100% - 24px); aspect-ratio:4.5; }
-      .companions[data-variant="classic"] > * { width:100%; height:100%; object-fit:cover; object-position:50% 48%; }
+      .companions[data-variant="classic"] > :not(button) { width:100%; height:100%; object-fit:cover; object-position:50% 48%; }
+      .companions[data-variant="classic"] .dragon canvas { height:calc(100% * 300 * .9855 * 4.5 / 1086); bottom:2%; }
       @media (max-height:600px) {
-        .companions > * { max-height:calc(40px * var(--scale)); }
+        .companions > :not(button) { max-height:calc(40px * var(--scale)); }
         .companions[data-variant="classic"] { --width:180px; }
       }
       @container (max-width:275px) { .companions[data-variant="classic"] { --width:120px; } }
@@ -348,13 +359,14 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
 
   bar.parentElement.hidden = false;
   const companions = bar.previousElementSibling;
-  if (companions.dataset.selection !== variant) {
+  const selection = dragon ? variant + ':live' : variant;
+  if (companions.dataset.selection !== selection) {
     const [key, mask] = variant.split(':');
     const groups = key === 'all' ? ['global', 'china'] :
       key === 'allSeed' ? ['global', 'chinaSeed'] : [key];
-    companions.dataset.selection = variant;
+    companions.dataset.selection = selection;
     companions.dataset.variant = key;
-    companions.replaceChildren(...groups.map(group => companionStrip(doc, group, Number(mask))));
+    companions.replaceChildren(...groups.map((group, index) => companionStrip(doc, group, Number(mask), index === 0 ? dragon : null)));
   }
   const order = fields.join(' ');
   if (bar.dataset.fields !== order) {

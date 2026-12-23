@@ -303,7 +303,8 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 			data = page.reader.read(home, page.key)
 		}
 		args, err := json.Marshal([]any{page.key, data, update,
-			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields, bar.styles, b.installer.companionScale.Load(), currentLanguage()})
+			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields, bar.styles,
+			b.installer.companionScale.Load(), currentLanguage(), b.installer.live2D.Load()})
 		var state struct {
 			Key     *string
 			Mounted bool

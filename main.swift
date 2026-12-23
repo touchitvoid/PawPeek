@@ -157,7 +157,8 @@ let companionFiles = [
     "classicDrool": "CompanionsDrool.webp",
     "globalDrool": "CompanionsGlobalDrool.webp",
     "chinaDrool": "CompanionsChinaDrool.webp",
-    "chinaSeedDrool": "CompanionsChinaSeedDrool.webp"
+    "chinaSeedDrool": "CompanionsChinaSeedDrool.webp",
+    "dragon": "GptDragon.webp"
 ]
 
 private func updateLoginItem(_ enabled: Bool) throws {
@@ -187,6 +188,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         didSet {
             guard companionScale != oldValue else { return }
             UserDefaults.standard.set(companionScale, forKey: "companionScale")
+            refresh()
+        }
+    }
+    @Published var live2D = UserDefaults.standard.object(forKey: "live2D") as? Bool ?? true {
+        didSet {
+            guard live2D != oldValue else { return }
+            UserDefaults.standard.set(live2D, forKey: "live2D")
             refresh()
         }
     }
@@ -528,6 +536,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path),
               companionFiles.values.allSatisfy({ Bundle.main.url(forResource: $0, withExtension: nil) != nil }),
               Bundle.main.url(forResource: "Pixel", withExtension: "js") != nil,
+              Bundle.main.url(forResource: "Live2D", withExtension: "js") != nil,
               Bundle.main.url(forResource: "Sparkline", withExtension: "js") != nil,
               Bundle.main.url(forResource: "InlineLayout", withExtension: "js") != nil else {
             message = "未找到 Codex 客户端或内嵌组件"
@@ -645,11 +654,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let trigger = popupTrigger
         let companions = companionSelection
         let scale = companionScale
+        let animate = live2D
         let fields = meter.visible
         let styles = meter.visibleStyles
         worker.async {
             let result = try? bridge.refresh(status: status, language: locale, theme: theme, trigger: trigger, companions: companions,
-                                             fields: fields, styles: styles, companionScale: scale)
+                                             fields: fields, styles: styles, companionScale: scale, live2D: animate)
             let message: String
             if let count = result?.count {
                 message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 {n} 个对话窗口"
@@ -667,7 +677,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 let downloading = self.updates.download != nil && !fields.isEmpty
                 let interval = max(self.retryDelay, downloading || (active && now < self.fastUntil) ? 0.5 : (active ? 2 : 5))
                 let current = locale == currentLanguage && trigger == self.popupTrigger && companions == self.companionSelection
-                    && scale == self.companionScale
+                    && scale == self.companionScale && animate == self.live2D
                     && fields == self.meter.visible && styles == self.meter.visibleStyles
                 let delay = current ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
@@ -698,6 +708,7 @@ if CommandLine.arguments.contains("--self-check") {
           let layout = try? String(contentsOf: dir.appendingPathComponent("InlineLayout.js"), encoding: .utf8),
           layout.contains("globalThis.pawPeek ="),
           bundle.url(forResource: "Sparkline", withExtension: "js") != nil,
+          bundle.url(forResource: "Live2D", withExtension: "js") != nil,
           let meter = try? String(contentsOf: dir.appendingPathComponent("Pixel.js"), encoding: .utf8),
           meter.contains("companionArt"),
           companionFiles.values.allSatisfy({ NSImage(contentsOf: dir.appendingPathComponent($0)) != nil }),
