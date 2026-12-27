@@ -33,6 +33,7 @@ PawPeek follows your system language by default. It supports English, Simplified
 
 - Open **Fields** to choose from ten metrics and drag them into order. Click **Style…** to change labels, icons, and colors. Narrow windows hide some metrics.
 - Open **Companions** to change groups, size, or expressions. To match the preview, choose **All** (11 companions) and set the size to 125%. Turn off **Usage bar** to keep just the companions.
+- With **Live2D** on, each companion responds to clicks, flashes a question mark or exclamation point while Codex thinks, and dozes off when idle. Both Doubao styles are animated, including Doujie with her red scarf and Seed.
 
 <p>
   <img src="assets/settings.png" width="53%" alt="PawPeek on macOS with all companions and eight metrics enabled">

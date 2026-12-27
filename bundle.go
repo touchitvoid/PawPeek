@@ -2,9 +2,10 @@
 package bundle
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 )
 
 //go:embed Locales.json
@@ -18,6 +19,9 @@ var sparkline string
 
 //go:embed Live2D.js
 var live2D string
+
+//go:embed live/*.js
+var rigs embed.FS
 
 //go:embed Pixel.js
 var meter string
@@ -71,6 +75,19 @@ var DroolCuts = map[string][]int{
 var UpdatePublicKey string
 
 func Script() string {
+	files, err := rigs.ReadDir("live")
+	if err != nil {
+		panic(err)
+	}
+	var characters strings.Builder
+	for _, file := range files {
+		code, err := rigs.ReadFile("live/" + file.Name())
+		if err != nil {
+			panic(err)
+		}
+		characters.Write(code)
+		characters.WriteByte('\n')
+	}
 	art := make(map[string]string, len(CompanionArt)+len(DroolArt)+1)
 	art["dragon"] = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(GPTDragon)
 	for name, data := range CompanionArt {
@@ -78,7 +95,7 @@ func Script() string {
 		art[name+"Drool"] = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(DroolArt[name])
 	}
 	images, _ := json.Marshal(art)
-	return "(() => {\n" + layout + "\n" + sparkline + "\n" + live2D + "\n" + meter +
+	return "(() => {\n" + layout + "\n" + sparkline + "\n" + live2D + "\n" + characters.String() + meter +
 		"\nconst meterLocales = " + Locales + ";\nconst companionArt = " + string(images) +
 		";\ninstallPulse(); return !!globalThis.pawPeek; })()"
 }

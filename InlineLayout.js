@@ -60,7 +60,7 @@ function attachPulse(render) {
     host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;pointer-events:none!important";
     const shadow = host.attachShadow({ mode: "open" });
     let thread = null, pending = null, details = null, disposed = false, artOnly = false;
-    let scheduled = null, rendered = null, dragon = null;
+    let scheduled = null, rendered = null, cast = null;
 
     function syncFocus() {
         const editor = document.activeElement;
@@ -115,9 +115,9 @@ function attachPulse(render) {
         thread = null;
         pending = null;
         details?.reset();
-        if (dragon) {
-            dragon.dispose();
-            dragon = null;
+        if (cast) {
+            cast.dispose();
+            cast = null;
             shadow.querySelector(".companions")?.removeAttribute("data-selection");
         }
         host.remove();
@@ -132,7 +132,7 @@ function attachPulse(render) {
         const row = composerRow();
         if (!row) {
             details?.close();
-            dragon?.pause();
+            cast?.pause();
             return host.remove();
         }
         // The queue overlaps the top of the card. Keep the native rail and card adjacent.
@@ -152,12 +152,12 @@ function attachPulse(render) {
         const data = pending?.data;
         if (pending !== null) {
             const {live2D, variant} = pending;
-            if (dragon && (!live2D || variant !== dragon.variant)) {
-                dragon.dispose();
-                dragon = null;
+            if (cast && (!live2D || variant !== cast.variant)) {
+                cast.dispose();
+                cast = null;
             }
-            if (live2D && !variant.startsWith("china")) dragon ??= liveDragon(shadow, variant);
-            render(shadow, data, variant, pending.fields, pending.styles, dragon);
+            if (live2D) cast ??= liveCompanions(shadow, variant);
+            render(shadow, data, variant, pending.fields, pending.styles, cast);
             if (!artOnly) {
                 details ??= pulseDetails(shadow);
                 details.update(pending.data, pending.version, pending.trigger);
@@ -165,32 +165,33 @@ function attachPulse(render) {
             rendered = pending.signature;
             pending = null;
         }
-        const timer = artOnly || dragon ? pulseTimerBottom(host) : -Infinity;
-        dragon?.update(current, pulseThinking(host, current) ? "think" : Number.isFinite(timer) ? "work" : "idle", data);
-        if (artOnly) {
+        const timer = artOnly || cast ? pulseTimerBottom(host) : -Infinity;
+        cast?.update(current, pulseThinking(host, current) ? "think" : Number.isFinite(timer) ? "work" : "idle", data);
+        if (artOnly || Number.isFinite(timer)) {
             // Measure the unshifted wrapper so nested margins and row gaps never accumulate.
             const art = shadow.querySelector(".companions");
             const box = art.parentElement.getBoundingClientRect();
-            const gap = pulseEdge(host) - box.bottom;
-            const overlap = timer - host.getBoundingClientRect().top - gap;
-            art.style.translate = `0 ${gap}px`;
+            const gap = artOnly ? pulseEdge(host) - box.bottom : 0;
+            const headroom = cast ? art.getBoundingClientRect().height / 4 : 0;
+            const overlap = timer - host.getBoundingClientRect().top - gap + headroom;
+            if (artOnly) art.style.translate = `0 ${gap}px`;
             host.style.paddingTop = `${Math.min(box.height, Math.max(0, overlap))}px`;
-        }
+        } else host.style.paddingTop = "";
     }
 
     const hasMarker = node => {
-        const selector = dragon ? threadMarker + "," + activityMarker : threadMarker;
+        const selector = cast ? threadMarker + "," + activityMarker : threadMarker;
         return node.matches?.(selector) || node.querySelector?.(selector);
     };
     const observer = new MutationObserver(records => {
         if (scheduled !== null) return;
         if (records.some(record => {
             const node = record.target;
-            if (record.type === "characterData") return dragon && node.parentElement?.closest("[data-response-starting]");
+            if (record.type === "characterData") return cast && node.parentElement?.closest("[data-response-starting]");
             if (node === host) return false;
-            if (dragon && (node.closest(activityMarker) || record.attributeName === "data-response-starting" ||
+            if (cast && (node.closest(activityMarker) || record.attributeName === "data-response-starting" ||
                 record.attributeName === "data-shimmer-visibility-root")) return true;
-            if ((artOnly || dragon) && host.parentElement?.contains(node) &&
+            if ((artOnly || cast) && host.parentElement?.contains(node) &&
                 ((artOnly && node.matches(composerSurface)) || node.closest("[data-above-composer-portal]"))) return true;
             if (record.type === "attributes") {
                 return record.attributeName === "data-response-update-thread" || node.contains(host) ||
@@ -213,7 +214,7 @@ function attachPulse(render) {
 
     function visibilityChanged() {
         if (document.hidden) {
-            dragon?.pause();
+            cast?.pause();
             return stopObserving();
         }
         if (thread === null) return;
@@ -305,10 +306,10 @@ function installPulse() {
             const edge = pulseEdge(host);
             const surface = artOnly ? edge : bar?.top;
             const mounted = !!(art?.height && art.width && !host.closest(composerSurface) &&
-                [...companions.querySelectorAll("img")].every(image => image.naturalWidth) &&
+                [...companions.querySelectorAll("img:not([hidden])")].every(image => image.naturalWidth) &&
                 art.bottom >= surface && art.bottom <= surface + 6 &&
                 (artOnly ? !bar?.height : bar?.height && bar.width && bar.bottom < edge) &&
-                pulseTimerBottom(host) <= art.top);
+                pulseTimerBottom(host) <= art.top - (live2D ? art.height / 4 : 0) + 0.1);
             return {key: current, mounted, upgrade};
         },
         dispose() {

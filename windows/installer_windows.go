@@ -565,8 +565,8 @@ func runInstaller(home string, launch bool) error {
 	t.action = add("BUTTON", "", button, actionID, bold, 270, 428, 190, 38)
 
 	controls = &t.pickerControls
-	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 170, 34)
-	add("BUTTON", "Live2D (GPT)", button, liveToggleID, body, 202, 16, 142, 32)
+	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 204, 34)
+	add("BUTTON", "Live2D", button, liveToggleID, body, 236, 16, 108, 32)
 	done := add("BUTTON", "完成", button, doneID, body, 352, 16, 108, 32)
 	add("STATIC", "AI 娘大小", 0, 0, bold, 24, 60, 112, 22)
 	t.scalePicker = add("COMBOBOX", "", 0x210003, scaleID, body, 140, 58, 204, 246)

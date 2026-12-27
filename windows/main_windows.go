@@ -36,6 +36,12 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		for _, name := range append(companionNames[:], "Doubao", "Seed") {
+			if name != "GPT" && name != "豆包" && !strings.Contains(pulseScript, "function rig"+name+"(") {
+				fmt.Fprintln(os.Stderr, "Missing Live2D rig:", name)
+				os.Exit(1)
+			}
+		}
 		_, iconErr := companionIcon(28)
 		size := image.Pt(288, 46)
 		_, artErr := companionPreviews(size, bundle.CompanionArt)
@@ -44,7 +50,9 @@ func main() {
 		if iconErr != nil || artErr != nil || droolErr != nil || dragonErr != nil || appName == "" || !stableVersion.MatchString(version) ||
 			!strings.Contains(pulseScript, "function installPulse(") ||
 			!strings.Contains(pulseScript, "class PulseHistory") ||
-			!strings.Contains(pulseScript, "function liveDragon(") ||
+			!strings.Contains(pulseScript, "function liveCompanions(") ||
+			!strings.Contains(pulseScript, "function dragonRig(") ||
+			!strings.Contains(pulseScript, "function dragonCut(") ||
 			!strings.Contains(pulseScript, "function renderPulse(") ||
 			!strings.Contains(pulseScript, "data:image/webp;base64,UklGR") ||
 			!sqliteAvailable() {

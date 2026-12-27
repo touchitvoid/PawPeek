@@ -23,6 +23,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$(cat VERSION)"; fi
           node --check Pixel.js
           node --check Live2D.js
+          for script in live/*.js; do node --check "$script"; done
           node --check Sparkline.js
           node --check InlineLayout.js
       - name: Build and verify disk image

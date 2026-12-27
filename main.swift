@@ -702,13 +702,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
 // Packaging checks must not launch the client, register login items or contact GitHub.
 if CommandLine.arguments.contains("--self-check") {
     let bundle = Bundle.main
+    let rigs = companionNames.filter { $0 != "GPT" && $0 != tr("豆包") } + ["Doubao", "Seed"]
     guard bundle.bundleIdentifier == "io.github.touchitvoid.pawpeek",
           languageOptions.dropFirst(2).allSatisfy({ translations[$0.code]?["语言"] != nil }),
           let dir = bundle.resourceURL,
           let layout = try? String(contentsOf: dir.appendingPathComponent("InlineLayout.js"), encoding: .utf8),
           layout.contains("globalThis.pawPeek ="),
           bundle.url(forResource: "Sparkline", withExtension: "js") != nil,
-          bundle.url(forResource: "Live2D", withExtension: "js") != nil,
+          let live = try? String(contentsOf: dir.appendingPathComponent("Live2D.js"), encoding: .utf8),
+          live.contains("function liveCompanions("), live.contains("function dragonRig("), live.contains("function dragonCut("),
+          rigs.allSatisfy({ live.contains("function rig\($0)(") }),
           let meter = try? String(contentsOf: dir.appendingPathComponent("Pixel.js"), encoding: .utf8),
           meter.contains("companionArt"),
           companionFiles.values.allSatisfy({ NSImage(contentsOf: dir.appendingPathComponent($0)) != nil }),
