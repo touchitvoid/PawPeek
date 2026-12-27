@@ -35,7 +35,7 @@ fi
 app="$work/$name.app"
 framework="$app/Contents/Frameworks/Sparkle.framework"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
-cp Locales.json InlineLayout.js Sparkline.js Pixel.js GptDragon.webp Companions{,Global,China,ChinaSeed}{,Drool}.webp assets/DeepSeek.png "assets/$name.icns" "$app/Contents/Resources/"
+cp Locales.json InlineLayout.js DeepSeekHarness.js Antigravity.js Sparkline.js Pixel.js GptDragon.webp Companions{,Global,China,ChinaSeed}{,Drool}.webp assets/DeepSeek.png "assets/$name.icns" "$app/Contents/Resources/"
 (
     # Match the filename order returned by embed.FS.ReadDir on Windows.
     export LC_ALL=C
@@ -49,7 +49,7 @@ ditto "$sdk/Sparkle.framework" "$framework"
 chmod -R a+rX "$framework" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 swiftc -target arm64-apple-macos13.0 -O -warnings-as-errors -F "$sdk" -framework Sparkle \
     -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    Language.swift Usage.swift Client.swift Bridge.swift Update.swift UpdateInstaller.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
+    Language.swift Usage.swift DeepSeekHarness.swift Client.swift Bridge.swift Update.swift UpdateInstaller.swift InstallerView.swift main.swift -o "$app/Contents/MacOS/$name"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

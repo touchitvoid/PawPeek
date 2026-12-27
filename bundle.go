@@ -14,6 +14,15 @@ var Locales string
 //go:embed InlineLayout.js
 var layout string
 
+//go:embed DeepSeekHarness.js
+var deepSeekHarness string
+
+//go:embed Antigravity.js
+var antigravity string
+
+// Check the Hub's page markers before sending any images or settings to a loopback target.
+var HubCheck = "(() => {\n" + layout + "\n" + antigravity + "\nreturn antigravity().accepts(); })()"
+
 //go:embed Sparkline.js
 var sparkline string
 
@@ -95,7 +104,8 @@ func Script() string {
 		art[name+"Drool"] = "data:image/webp;base64," + base64.StdEncoding.EncodeToString(DroolArt[name])
 	}
 	images, _ := json.Marshal(art)
-	return "(() => {\n" + layout + "\n" + sparkline + "\n" + live2D + "\n" + characters.String() + meter +
+	return "((kind) => {\n" + layout + "\n" + deepSeekHarness + "\n" + antigravity + "\n" +
+		sparkline + "\n" + live2D + "\n" + characters.String() + meter +
 		"\nconst meterLocales = " + Locales + ";\nconst companionArt = " + string(images) +
-		";\ninstallPulse(); return !!globalThis.pawPeek; })()"
+		";\nreturn installPulse(kind); })"
 }

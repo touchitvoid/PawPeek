@@ -389,7 +389,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
   if (bar.hidden) return;
   if (bar.lang !== language) {
     bar.lang = language;
-    bar.ariaLabel = tr('Codex 用量');
+    bar.ariaLabel = tr('趴趴喵 · 用量栏');
     for (const button of bar.querySelectorAll('[data-metric]')) {
       const group = button.parentElement;
       if (group.dataset.hint) group.ariaDescription = tr(group.dataset.hint);

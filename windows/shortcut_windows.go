@@ -9,12 +9,6 @@ import (
 	"unsafe"
 )
 
-const (
-	launchArg = "--launch-codex"
-	// This fixed value identifies shortcuts created by PawPeek across language changes.
-	linkDescription = "使用 PawPeek 打开 Codex"
-)
-
 var ole = syscall.NewLazyDLL("ole32.dll")
 
 type comObject struct{ table *[21]uintptr }
@@ -28,18 +22,30 @@ func (obj *comObject) call(index int, args ...uintptr) bool {
 	return int32(hr) >= 0
 }
 
-func shortcutPath() (string, error) {
+func programsPath() (string, error) {
 	var dir [260]uint16
 	// CSIDL_PROGRAMS, current user's Start menu.
 	hr, _, _ := shell.NewProc("SHGetFolderPathW").Call(0, 2, 0, 0, uintptr(unsafe.Pointer(&dir[0])))
 	if hr != 0 {
 		return "", errors.New(tr("无法定位开始菜单。"))
 	}
-	return filepath.Join(syscall.UTF16ToString(dir[:]), "Codex (PawPeek).lnk"), nil
+	return syscall.UTF16ToString(dir[:]), nil
+}
+
+func (t *installer) shortcutPath() string {
+	return filepath.Join(t.programs, t.desktop.name+" (PawPeek).lnk")
+}
+
+func (app desktopApp) launchArg() string {
+	return "--launch-" + app.kind
 }
 
 // The shortcut is the only installation state. An empty selection follows client upgrades.
-func shortcut(path string, create bool, selected string) (string, error) {
+func (t *installer) shortcut(create bool) (string, error) {
+	path := t.shortcutPath()
+	launchArg := t.desktop.launchArg()
+	// Keep the original Codex ownership marker across language changes and upgrades.
+	linkDescription := "使用 PawPeek 打开 " + t.desktop.name
 	clsid := syscall.GUID{Data1: 0x00021401, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 	iidLink := syscall.GUID{Data1: 0x000214f9, Data4: clsid.Data4}
 	iidFile := syscall.GUID{Data1: 0x0000010b, Data4: clsid.Data4}
@@ -60,8 +66,8 @@ func shortcut(path string, create bool, selected string) (string, error) {
 	}
 	if create {
 		args := launchArg
-		if selected != "" {
-			args += ` "` + selected + `"`
+		if t.selected != "" {
+			args += ` "` + t.selected + `"`
 		}
 		// Save to a private directory, then move without replacing any existing entry.
 		dir, err := os.MkdirTemp(filepath.Dir(path), ".pawpeek-")
@@ -77,7 +83,7 @@ func shortcut(path string, create bool, selected string) (string, error) {
 			!file.call(6, uintptr(unsafe.Pointer(wide(temp))), 1) { // IPersistFile.Save
 			return "", errors.New(tr("无法创建开始菜单快捷方式。"))
 		}
-		return selected, syscall.MoveFile(wide(temp), wide(path))
+		return t.selected, syscall.MoveFile(wide(temp), wide(path))
 	}
 	info, err := os.Lstat(path)
 	if err != nil {

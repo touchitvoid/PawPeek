@@ -43,16 +43,15 @@ type windowMessage struct {
 }
 
 func commonDialog(window uintptr) *syscall.LazyDLL {
-	var system [260]uint16
-	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&system[0])), uintptr(len(system)))
-	if n == 0 || n >= uintptr(len(system)) {
+	system := systemDirectory()
+	if system == "" {
 		showMessage(window, tr("无法定位系统选择器。"))
 		return nil
 	}
-	return syscall.NewLazyDLL(filepath.Join(syscall.UTF16ToString(system[:n]), "comdlg32.dll"))
+	return syscall.NewLazyDLL(filepath.Join(system, "comdlg32.dll"))
 }
 
-func chooseClient(window uintptr) string {
+func chooseClient(window uintptr, app desktopApp) string {
 	dialog := commonDialog(window)
 	if dialog == nil {
 		return ""
@@ -74,8 +73,12 @@ func chooseClient(window uintptr) string {
 		reservedInt, flagsEx                     uint32
 	}
 	var path [32768]uint16
-	filter := utf16.Encode([]rune("Codex / ChatGPT\x00Codex.exe;ChatGPT.exe\x00\x00"))
-	title, _ := syscall.UTF16PtrFromString(tr("选择 Codex 或 ChatGPT 桌面客户端"))
+	names, caption := app.name+".exe", tr("选择客户端…")+" · "+app.name
+	if app.kind == "codex" {
+		names, caption = "Codex.exe;ChatGPT.exe", tr("选择 Codex 或 ChatGPT 桌面客户端")
+	}
+	filter := utf16.Encode([]rune(names + "\x00" + names + "\x00\x00"))
+	title, _ := syscall.UTF16PtrFromString(caption)
 	settings := openFileName{owner: window, filter: &filter[0], file: &path[0], maxFile: uint32(len(path)), title: title,
 		flags: 0x0208180c} // Explorer, existing file and path, no recent item or current-directory change.
 	settings.size = uint32(unsafe.Sizeof(settings))
@@ -91,6 +94,7 @@ func chooseClient(window uintptr) string {
 const (
 	wmLaunch       = 0x8001
 	wmDispatch     = 0x8002
+	wmLaunchOther  = 0x8003
 	actionID       = 100
 	uninstallID    = 101
 	chooseID       = 102
@@ -118,6 +122,7 @@ const (
 	resetScaleID   = 181
 	languageID     = 182
 	liveToggleID   = 183
+	desktopID      = 184
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
@@ -150,7 +155,7 @@ type installer struct {
 	window, path, status, hint, choose, action, remove, update uintptr
 	layoutUpdate                                               func(bool)
 	picker, barToggle, fieldsButton, fieldSummary              uintptr
-	scalePicker, languagePicker, subtitle                      uintptr
+	scalePicker, languagePicker, desktopPicker, subtitle       uintptr
 	labels                                                     map[uintptr]string
 	groupButtons                                               [len(companionGroups)]uintptr
 	droolButtons                                               [len(companionNames)]uintptr
@@ -165,7 +170,8 @@ type installer struct {
 	pickerIcon                                                 *image.RGBA
 	previewSize                                                image.Point
 	previews, droolPreviews                                    map[string]*image.RGBA
-	home, shortcut, client, selected, message                  string
+	home, programs, client, selected, message                  string
+	desktop                                                    desktopApp
 	installed, running                                         bool
 	enabled                                                    atomic.Bool
 	theme                                                      uint32
@@ -402,7 +408,12 @@ func (t *installer) showPicker(id uintptr) {
 	case pickerID:
 		focus = t.groupButtons[t.companionGroup]
 	case fieldsID:
-		focus = t.fieldRows[0]
+		for i, field := range t.bar.Fields {
+			if t.desktop.supports(field.Key) {
+				focus = t.fieldRows[i]
+				break
+			}
+		}
 		if previous == styleID {
 			focus = t.styleButtons[t.editor.row]
 		}
@@ -424,7 +435,7 @@ func (t *installer) refreshSettings(changed bool) {
 	user.NewProc("RedrawWindow").Call(t.window, 0, 0, 0x85) // invalidate and erase all children
 }
 
-func runInstaller(home string, launch bool) error {
+func runInstaller(home string, launch int) error {
 	user.NewProc("SetProcessDPIAware").Call()
 	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 2) // COINIT_APARTMENTTHREADED
 	if int32(hr) < 0 {
@@ -432,11 +443,11 @@ func runInstaller(home string, launch bool) error {
 	}
 	defer ole.NewProc("CoUninitialize").Call()
 
-	path, err := shortcutPath()
+	programs, err := programsPath()
 	if err != nil {
 		return err
 	}
-	t := &installer{home: home, shortcut: path, labels: make(map[uintptr]string),
+	t := &installer{home: home, programs: programs, labels: make(map[uintptr]string),
 		dispatch: make(chan func(), 8), settingsChanged: make(chan struct{}, 1)}
 	t.theme = readSetting(settingsKey, "Theme", 0)
 	if t.theme > darkID-systemID {
@@ -541,8 +552,15 @@ func runInstaller(home string, launch bool) error {
 		user.NewProc("MoveWindow").Call(t.update, scale(318), scale(y), scale(142), scale(h), 1)
 	}
 	add("STATIC", "", 0x10, 0, body, 24, 84, 436, 2)
-	add("STATIC", "Codex 客户端", 0, 0, bold, 24, 94, 286, 22)
-	t.path = add("STATIC", "", 0x8080, 0, body, 24, 116, 286, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
+	t.desktopPicker = add("COMBOBOX", "", 0x210003, desktopID, body, 24, 92, 286, 132)
+	for _, app := range desktopApps {
+		name := app.name
+		if app.kind == "codex" {
+			name = "Codex / ChatGPT"
+		}
+		user.NewProc("SendMessageW").Call(t.desktopPicker, 0x143, 0, uintptr(unsafe.Pointer(wide(name)))) // CB_ADDSTRING
+	}
+	t.path = add("STATIC", "", 0x8080, 0, body, 24, 120, 286, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
 	t.choose = add("BUTTON", "选择客户端…", button, chooseID, body, 318, 100, 142, 32)
 	add("STATIC", "语言", 0, 0, bold, 24, 154, 112, 22)
 	t.languagePicker = add("COMBOBOX", "", 0x210003, languageID, body, 140, 152, 320, 246)
@@ -561,7 +579,7 @@ func runInstaller(home string, launch bool) error {
 	t.pickerIcon, _ = companionIcon(int(scale(28)))
 	t.status = add("STATIC", "", 0, 0, bold, 24, 336, 436, 23)
 	t.hint = add("STATIC", "", 0, 0, body, 24, 362, 436, 60)
-	t.remove = add("BUTTON", "从 Codex 卸载", button, uninstallID, body, 24, 428, 190, 38)
+	t.remove = add("BUTTON", "", button, uninstallID, body, 24, 428, 190, 38)
 	t.action = add("BUTTON", "", button, actionID, bold, 270, 428, 190, 38)
 
 	controls = &t.pickerControls
@@ -610,8 +628,15 @@ func runInstaller(home string, launch bool) error {
 	}
 	t.applyTheme()
 	t.applyLanguage()
-	t.load()
-	if launch && t.installed && t.client != "" {
+	index := launch
+	if index < 0 {
+		index = int(readSetting(settingsKey, "DesktopClient", 0))
+		if index < 0 || index >= len(desktopApps) {
+			index = 0
+		}
+	}
+	t.load(index)
+	if launch >= 0 && t.installed && t.client != "" {
 		t.start()
 	} else {
 		t.show()
@@ -638,7 +663,7 @@ func runInstaller(home string, launch bool) error {
 				continue
 			}
 		}
-		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker || msg.window == t.languagePicker
+		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker || msg.window == t.languagePicker || msg.window == t.desktopPicker
 		if msg.message == 0x100 && combo && (msg.wparam == 13 || msg.wparam == 27) {
 			if open, _, _ := user.NewProc("SendMessageW").Call(msg.window, 0x157, 0, 0); open != 0 { // CB_GETDROPPEDSTATE
 				user.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
@@ -666,11 +691,11 @@ func setText(handle uintptr, text string) {
 }
 
 func (t *installer) applyLanguage() {
-	// Keep the original labels for all pages so switching does not recreate controls or detach Codex.
+	// Keep the original labels for all pages so switching does not recreate controls or detach the client.
 	for control, key := range t.labels {
 		setText(control, tr(key))
 	}
-	setText(t.subtitle, tr("趴趴喵 · Codex 用量栏")+"   v"+version)
+	setText(t.subtitle, tr("趴趴喵 · 用量栏")+"   v"+version)
 	send := user.NewProc("SendMessageW")
 	send.Call(t.languagePicker, 0x14b, 0, 0) // CB_RESETCONTENT
 	current := languagePreference()
@@ -689,11 +714,17 @@ func (t *installer) applyLanguage() {
 	t.renderUpdate()
 }
 
-func (t *installer) load() {
-	selected, err := shortcut(t.shortcut, false, "")
+func (t *installer) load(index int) {
+	t.desktop, t.message = desktopApps[index], ""
+	t.applyDataBar(false)
+	user.NewProc("SendMessageW").Call(t.desktopPicker, 0x14e, uintptr(index), 0) // CB_SETCURSEL
+	if readSetting(settingsKey, "DesktopClient", 0) != uint32(index) {
+		writeSetting("DesktopClient", uint32(index))
+	}
+	selected, err := t.shortcut(false)
 	t.installed = err == nil
 	t.selected = selected
-	t.client = findClient(selected)
+	t.client = t.desktop.findClient(selected)
 	if err != nil && !os.IsNotExist(err) {
 		t.show()
 		showMessage(t.window, err.Error())
@@ -709,9 +740,13 @@ func (t *installer) render() {
 	if path == "" {
 		path = tr("未找到客户端，请手动选择")
 	}
-	status, hint, action := "尚未安装", "安装后，从开始菜单的「Codex (PawPeek)」打开客户端。", "安装到 Codex"
+	install, open, remove := "安装", "打开", "卸载"
+	if t.desktop.kind == "codex" {
+		install, open, remove = "安装到 Codex", "打开 Codex", "从 Codex 卸载"
+	}
+	status, hint, action := "尚未安装", "安装后，从开始菜单的「Codex (PawPeek)」打开客户端。", install
 	if t.installed {
-		status, hint, action = "已安装", "请先退出原客户端，再从开始菜单「Codex (PawPeek)」启动。", "打开 Codex"
+		status, hint, action = "已安装", "请先退出原客户端，再从开始菜单「Codex (PawPeek)」启动。", open
 		if t.client == "" {
 			hint = "客户端位置已失效，请卸载后重新选择。"
 		}
@@ -737,9 +772,15 @@ func (t *installer) render() {
 		hint = "Codex 退出后将自动更新 PawPeek。点击「退出时更新」可更改选择。"
 	}
 	setText(t.path, path)
-	setText(t.status, tr(status))
-	setText(t.hint, tr(hint))
+	setText(t.status, desktopText(t.desktop.kind, status))
+	setText(t.hint, desktopText(t.desktop.kind, hint))
 	setText(t.action, tr(action))
+	setText(t.remove, tr(remove))
+	if t.running {
+		user.NewProc("EnableWindow").Call(t.desktopPicker, 0)
+	} else {
+		user.NewProc("EnableWindow").Call(t.desktopPicker, 1)
+	}
 	if t.installed {
 		user.NewProc("ShowWindow").Call(t.remove, 5)
 	} else {
@@ -771,7 +812,7 @@ func (t *installer) post(fn func()) {
 func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr {
 	// MessageBox also dispatches messages. Do not attach a different client
 	// while the user is choosing whether to close the current one.
-	if (message == wmLaunch || message == 0x111) && t.checking && t.pending != nil {
+	if (message == wmLaunch || message == wmLaunchOther || message == 0x111) && t.checking && t.pending != nil {
 		return 0
 	}
 	switch message {
@@ -781,16 +822,30 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			fn()
 		default:
 		}
-	case wmLaunch:
+	case wmLaunch, wmLaunchOther:
+		if wparam >= uintptr(len(desktopApps)) || (message == wmLaunch) != (wparam == 0) {
+			return 0
+		}
+		// A modal file picker can still dispatch messages sent by another shortcut.
+		if enabled, _, _ := user.NewProc("IsWindowEnabled").Call(window); enabled == 0 {
+			return 0
+		}
 		t.show()
-		if t.installed && !t.running {
+		if t.running {
+			if desktopApps[wparam] != t.desktop {
+				showMessage(window, tr("请先退出已接入的客户端，再切换应用。"))
+			}
+			return 0
+		}
+		t.load(int(wparam))
+		if t.installed {
 			t.start()
 		}
 	case 0x113: // WM_TIMER
 		if wparam == updateTimer {
 			t.checkUpdates(false)
 		} else if wparam == exitTimer && t.permit != nil {
-			t.updateFailed(errors.New(tr("Codex 尚未退出，已取消本次重启。可以稍后重试。")))
+			t.updateFailed(errors.New(desktopText(t.desktop.kind, "Codex 尚未退出，已取消本次重启。可以稍后重试。")))
 		}
 	case 0x1a, 0x31a: // WM_SETTINGCHANGE, WM_THEMECHANGED
 		if t.window != 0 && t.theme == 0 {
@@ -833,7 +888,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.render()
 			} else if t.installed {
 				t.start()
-			} else if _, err := shortcut(t.shortcut, true, t.selected); err != nil {
+			} else if _, err := t.shortcut(true); err != nil {
 				showMessage(window, tr("无法安装，请检查开始菜单是否已有同名入口。")+"\n"+err.Error())
 			} else {
 				t.installed = true
@@ -845,9 +900,9 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		case uninstallID:
 			if t.installed {
 				// Recheck ownership in case another program replaced the shortcut.
-				_, err := shortcut(t.shortcut, false, "")
+				_, err := t.shortcut(false)
 				if err == nil {
-					err = os.Remove(t.shortcut)
+					err = os.Remove(t.shortcutPath())
 				}
 				if err != nil && !os.IsNotExist(err) {
 					showMessage(window, err.Error())
@@ -857,15 +912,30 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 				t.enabled.Store(false)
 				if !t.running {
 					t.message = "已卸载"
-					t.selected, t.client = "", findClient("")
+					t.selected, t.client = "", t.desktop.findClient("")
 				}
 				t.render()
 			}
+		case desktopID:
+			if wparam>>16 != 1 || t.running { // CBN_SELCHANGE
+				break
+			}
+			index, _, _ := user.NewProc("SendMessageW").Call(t.desktopPicker, 0x147, 0, 0) // CB_GETCURSEL
+			if index < uintptr(len(desktopApps)) && desktopApps[index] != t.desktop {
+				t.load(int(index))
+			}
 		case chooseID:
-			if path := chooseClient(window); path != "" {
-				client := findClient(path)
+			if t.installed || t.running {
+				break
+			}
+			if path := chooseClient(window, t.desktop); path != "" {
+				client := t.desktop.findClient(path)
 				if client == "" {
-					showMessage(window, tr("请选择 Microsoft Store、Program Files 或用户 Programs 目录中的 Codex.exe 或 ChatGPT.exe。"))
+					message := tr("请选择 Microsoft Store、Program Files 或用户 Programs 目录中的 Codex.exe 或 ChatGPT.exe。")
+					if t.desktop.kind != "codex" {
+						message = fmt.Sprintf(tr("请选择 Program Files 或用户 Programs 下已安装的 %s。"), t.desktop.name+".exe")
+					}
+					showMessage(window, message)
 					break
 				}
 				t.client, t.selected = client, client
@@ -1174,7 +1244,7 @@ func (t *installer) drawButton(item uintptr) {
 		if _, customized := bar.Styles[field.Key]; customized {
 			field.example = "已自定义"
 		}
-		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden)
+		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden || !t.desktop.supports(field.Key))
 		label.left, label.right = r.bottom*3/2, r.right-r.bottom*3/2
 		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(tr(field.example)))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x26)
 		align = 0x24
@@ -1201,7 +1271,7 @@ func drawPreview(dc, bg uintptr, thumb *image.RGBA, size image.Point, cx, cy int
 }
 
 func (t *installer) start() {
-	client := findClient(t.selected)
+	client := t.desktop.findClient(t.selected)
 	if client == "" {
 		t.client = ""
 		t.render()
@@ -1244,7 +1314,7 @@ func (t *installer) start() {
 			}
 			if !t.installed {
 				t.message = "已卸载"
-				t.selected, t.client = "", findClient("")
+				t.selected, t.client = "", t.desktop.findClient("")
 			}
 			t.render()
 			if err != nil && t.installed {

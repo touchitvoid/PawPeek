@@ -27,6 +27,12 @@ PawPeek 在 Codex 桌面版的输入框上方加了一排 AI 娘和一条用量�
 
 PawPeek 默认跟随系统语言，支持简体中文、繁体中文、英语、日语和韩语。系统使用其他语言时，界面显示英语。在 macOS 和 Windows 上，修改 **语言** 选项会同步切换管理窗口和用量栏的语言。
 
+### 其他桌面客户端（源码构建）
+
+v0.0.15 安装包仅支持 Codex。从当前源码构建后，可在管理窗口选择 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 或 Antigravity 桌面版。一次接入一个客户端，切换前请先退出已接入的应用。macOS 仅对选中的应用自动接入，Windows 为各客户端分别创建开始菜单快捷方式。
+
+DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中率和轮次。Antigravity 使用页面提供的上下文占用率和轮次。缺少的指标会自动隐藏，没有可显示的数据时只保留 AI 娘。
+
 ## 看用量，选 AI 娘
 
 「已用」是当前会话累计的 token 数，「上下文」显示当前用量和占用率。「轮次」统计已开始的对话轮数，包含进行中和已中断的轮次。「压缩」显示当前会话的上下文压缩次数。鼠标移到任一指标上就能看趋势，也可以在「数据弹窗」里改为「点击显示」。
@@ -42,7 +48,7 @@ PawPeek 默认跟随系统语言，支持简体中文、繁体中文、英语、
 
 ## 隐私、更新和卸载
 
-PawPeek 从 `CODEX_HOME`（默认 `~/.codex`）读取本地会话索引和日志，通过私有调试管道访问 Codex 页面，不改写客户端文件。默认构建未经 Apple 公证或 Windows Authenticode 签名，请核对下载来源和 `SHA256SUMS`。
+PawPeek 通过私有调试管道访问选中客户端的会话页面，不改写客户端文件。Codex 从 `CODEX_HOME`（默认 `~/.codex`）读取本地会话索引和日志，DeepSeek Harness 从 `DSH_HOME`（默认 `~/.dsh`）读取当前会话的用量缓存，Antigravity 只读取页面指标。默认构建未经 Apple 公证或 Windows Authenticode 签名，请核对下载来源和 `SHA256SUMS`。
 
 PawPeek 定期向 GitHub 检查更新，不会向更新服务发送对话、密钥或用量。也可点击「检查更新」。请等任务结束后再重启更新。
 

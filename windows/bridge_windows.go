@@ -10,9 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	bundle "pawpeek"
 )
 
 type cdpReply struct {
@@ -30,14 +33,18 @@ type cdpReply struct {
 }
 
 type meterPage struct {
-	session string
-	context int
-	key     string
-	reader  sessionReader
+	session   string
+	context   int
+	prefix    string
+	installed bool
+	key       string
+	reader    sessionReader
+	harness   deepSeekHarnessUsage
 }
 
 type pipeBridge struct {
 	installer *installer
+	kind      string
 	sequence  int
 	commands  chan []byte
 	replies   chan cdpReply
@@ -46,8 +53,9 @@ type pipeBridge struct {
 }
 
 func (t *installer) runClient(executable string, status func(string)) error {
-	if !filepath.IsAbs(executable) || len(filepath.VolumeName(executable)) != 2 || !strings.EqualFold(filepath.Ext(executable), ".exe") {
-		return errors.New(tr("请选择本机上的 Codex 客户端"))
+	kind := desktopKind(executable)
+	if kind == "" || !filepath.IsAbs(executable) || len(filepath.VolumeName(executable)) != 2 || !strings.EqualFold(filepath.Ext(executable), ".exe") {
+		return errors.New(tr("未检测到客户端"))
 	}
 	input, commands, err := os.Pipe()
 	if err != nil {
@@ -79,6 +87,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 	defer cancel()
 	b := &pipeBridge{
 		installer: t,
+		kind:      kind,
 		commands:  make(chan []byte), replies: make(chan cdpReply),
 		done: ctx.Done(), pages: make(map[string]*meterPage),
 	}
@@ -137,7 +146,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 				waitErr = <-exited
 			}
 			if !connected && t.enabled.Load() {
-				return errors.New(tr("未能接入，请先完全退出已打开的 Codex，再重新启动"))
+				return errors.New(desktopText(kind, "未能接入，请先完全退出已打开的 Codex，再重新启动"))
 			}
 			return waitErr
 		case <-t.settingsChanged:
@@ -241,29 +250,54 @@ func (b *pipeBridge) call(method, session string, params map[string]any) cdpRepl
 	}
 }
 
+func (b *pipeBridge) pagePrefix(raw string) string {
+	var prefix string
+	switch b.kind {
+	case "codex":
+		prefix = "app://-/"
+	case "deepseek":
+		prefix = "dsh-app://app/"
+		if raw != prefix {
+			return ""
+		}
+	case "antigravity":
+		const loopback = "http://127.0.0.1:"
+		port, path, ok := strings.Cut(strings.TrimPrefix(raw, loopback), "/")
+		n, err := strconv.ParseUint(port, 10, 16)
+		if !ok || err != nil || n == 0 || (path != "" && !strings.HasPrefix(path, "?") && !strings.HasPrefix(path, "c/")) {
+			return ""
+		}
+		prefix = loopback + strconv.FormatUint(n, 10) + "/"
+	}
+	if strings.HasPrefix(raw, prefix) {
+		return prefix
+	}
+	return ""
+}
+
 func (b *pipeBridge) evaluate(page *meterPage, expression string, value any) bool {
 	// Recheck the document inside the isolated world in case navigation raced attachment.
 	result := b.call("Runtime.evaluate", page.session, map[string]any{
 		"contextId": page.context, "returnByValue": true,
-		"expression": `window === window.top && location.href.startsWith("app://-/") && (` + expression + ")",
+		"expression": `window === window.top && location.href.startsWith("` + page.prefix + `") && (` + expression + ")",
 	}).Result
 	return result != nil && result.ExceptionDetails == nil &&
 		(value == nil || json.Unmarshal(result.Result.Value, value) == nil)
 }
 
-func (b *pipeBridge) attach(id string) *meterPage {
+func (b *pipeBridge) attach(id, prefix string) *meterPage {
 	attach := b.call("Target.attachToTarget", "", map[string]any{"targetId": id, "flatten": true}).Result
 	if attach == nil || attach.SessionID == "" {
 		return nil
 	}
-	page := &meterPage{session: attach.SessionID}
+	page := &meterPage{session: attach.SessionID, prefix: prefix}
 	b.pages[id] = page
 	tree := b.call("Page.getFrameTree", page.session, map[string]any{}).Result
 	if tree == nil {
 		return nil
 	}
 	frame := tree.FrameTree.Frame
-	if frame.ID == "" || frame.ParentID != "" || !strings.HasPrefix(frame.URL, "app://-/") {
+	if frame.ID == "" || frame.ParentID != "" || !strings.HasPrefix(frame.URL, prefix) {
 		return nil
 	}
 	world := b.call("Page.createIsolatedWorld", page.session, map[string]any{
@@ -273,10 +307,6 @@ func (b *pipeBridge) attach(id string) *meterPage {
 		return nil
 	}
 	page.context = world.ExecutionContextID
-	var installed bool
-	if !b.evaluate(page, pulseScript, &installed) || !installed {
-		return nil
-	}
 	return page
 }
 
@@ -291,6 +321,17 @@ func (b *pipeBridge) detach(id string) {
 }
 
 func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool) {
+	if !page.installed {
+		if b.kind == "antigravity" {
+			var ready bool
+			if ok := b.evaluate(page, bundle.HubCheck, &ready); !ok || !ready {
+				return false, ok
+			}
+		}
+		if !b.evaluate(page, pulseScript+"("+strconv.Quote(b.kind)+")", &page.installed) || !page.installed {
+			return false, false
+		}
+	}
 	for range 2 {
 		update := b.installer.updates.Load()
 		trigger := "hover"
@@ -299,8 +340,13 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 		}
 		bar := b.installer.visibleBar.Load()
 		var data any
-		if len(bar.fields) > 0 {
-			data = page.reader.read(home, page.key)
+		if len(bar.fields) > 0 && page.key != "" {
+			switch b.kind {
+			case "codex":
+				data = page.reader.read(home, page.key)
+			case "deepseek":
+				data = page.harness.read(page.key)
+			}
 		}
 		args, err := json.Marshal([]any{page.key, data, update,
 			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields, bar.styles,
@@ -345,13 +391,18 @@ func (b *pipeBridge) refresh(home string) (int, bool) {
 	live := make(map[string]bool)
 	for _, target := range result.TargetInfos {
 		id := target.TargetID
-		if id == "" || target.Type != "page" || target.Subtype != "" || !strings.HasPrefix(target.URL, "app://-/") {
+		prefix := b.pagePrefix(target.URL)
+		if id == "" || target.Type != "page" || target.Subtype != "" || prefix == "" {
 			continue
 		}
 		live[id] = true
 		page := b.pages[id]
+		if page != nil && page.prefix != prefix {
+			b.detach(id)
+			page = nil
+		}
 		if page == nil {
-			page = b.attach(id)
+			page = b.attach(id, prefix)
 		}
 		if page == nil {
 			b.detach(id)

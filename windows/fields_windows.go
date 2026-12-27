@@ -72,15 +72,36 @@ type barSnapshot struct {
 	styles map[string]fieldStyle
 }
 
+func (app desktopApp) supports(key string) bool {
+	switch app.kind {
+	case "antigravity":
+		return key == "context" || key == "turns"
+	case "deepseek":
+		return key == "cache" || key == "sessionTokens" || key == "contextTokens" ||
+			key == "context" || key == "input" || key == "turns"
+	default:
+		return true
+	}
+}
+
 func (t *installer) applyDataBar(save bool) {
 	visible := make([]string, 0, len(t.bar.Fields))
+	supported := 0
+	enable := user.NewProc("EnableWindow")
 	for i, field := range t.bar.Fields {
-		if !field.Hidden {
-			visible = append(visible, field.Key)
+		var enabled uintptr
+		if t.desktop.supports(field.Key) {
+			supported++
+			enabled = 1
+			if !field.Hidden {
+				visible = append(visible, field.Key)
+			}
 		}
+		enable.Call(t.fieldRows[i], enabled)
+		enable.Call(t.styleButtons[i], enabled)
 		setText(t.fieldRows[i], tr(field.title))
 	}
-	setText(t.fieldsButton, fmt.Sprintf(tr("显示字段（%d/%d）…"), len(visible), len(t.bar.Fields)))
+	setText(t.fieldsButton, fmt.Sprintf(tr("显示字段（%d/%d）…"), len(visible), supported))
 	if t.bar.Hidden {
 		setText(t.barToggle, tr("已关闭"))
 		visible = visible[:0]

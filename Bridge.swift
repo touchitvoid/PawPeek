@@ -3,46 +3,59 @@ import Foundation
 private final class Page {
     let session: String
     let context: Int
+    let prefix: String
+    var installed = false
     var lastCall: String?
     var mounted = false
     var key = ""
     var source: Session?
     var nextLookup = Date.distantPast
     let log = LogReader()
+    lazy var harness = DeepSeekHarnessUsage()
 
-    init(session: String, context: Int) {
+    init(session: String, context: Int, prefix: String) {
         self.session = session
         self.context = context
+        self.prefix = prefix
     }
 }
 
 final class Bridge {
+    static let scripts = ["InlineLayout.js", "DeepSeekHarness.js", "Antigravity.js", "Sparkline.js", "Live2D.js", "Pixel.js"]
     private let client: Client
+    private let desktop: DesktopClient
     var clientPID: pid_t { client.pid }
     private let home: URL
     private let resources: URL
     private var script: String?
+    private var hubCheck: String?
     private var retries: [String: (delay: TimeInterval, deadline: TimeInterval)] = [:]
     private var pages: [String: Page] = [:]
 
-    init(client: Client, home: URL, resources: URL) {
+    init(client: Client, desktop: DesktopClient, home: URL, resources: URL) {
         self.client = client
+        self.desktop = desktop
         self.home = home
         self.resources = resources
     }
 
     private func evaluate(_ expression: String, in page: Page) throws -> Any? {
-        let parameters: Message = ["contextId": page.context, "expression": expression, "returnByValue": true]
+        let scoped = "window === window.top && location.href.startsWith('\(page.prefix)') && (\(expression))"
+        let parameters: Message = ["contextId": page.context, "expression": scoped, "returnByValue": true]
         let result = try client.call("Runtime.evaluate", parameters, session: page.session)
         guard result["exceptionDetails"] == nil else { throw ClientError.rejected }
         return (result["result"] as? Message)?["value"]
     }
 
-    private func installationScript() throws -> String {
-        if let script { return script }
-        let code = try ["InlineLayout.js", "Sparkline.js", "Live2D.js", "Pixel.js"].map {
+    private func source(_ files: [String]) throws -> String {
+        try files.map {
             try String(contentsOf: resources.appendingPathComponent($0), encoding: .utf8)
         }.joined(separator: "\n")
+    }
+
+    private func installationScript() throws -> String {
+        if let script { return script }
+        let code = try source(Self.scripts)
         let art = try companionFiles.mapValues { file in
             "data:image/webp;base64," + (try Data(contentsOf: resources.appendingPathComponent(file))).base64EncodedString()
         }
@@ -50,26 +63,23 @@ final class Bridge {
         encoder.outputFormatting = .withoutEscapingSlashes
         let images = String(decoding: try encoder.encode(art), as: UTF8.self)
         let locales = String(decoding: try encoder.encode(translations), as: UTF8.self)
-        let script = "(() => {\n" + code + "\nconst meterLocales = \(locales);\nconst companionArt = \(images);\ninstallPulse(); return !!globalThis.pawPeek; })()"
+        let script = "(() => {\n" + code + "\nconst meterLocales = \(locales);\nconst companionArt = \(images);\nreturn installPulse('\(desktop.rawValue)'); })()"
         self.script = script
         return script
     }
 
-    private func attach(to target: String) throws -> Page {
-        let script = try installationScript()
+    private func attach(to target: String, prefix: String) throws -> Page {
         let attach = try client.call("Target.attachToTarget", ["targetId": target, "flatten": true])
         guard let session = attach["sessionId"] as? String else { throw ClientError.rejected }
         do {
             let tree = try client.call("Page.getFrameTree", session: session)
             guard let root = tree["frameTree"] as? Message, let frame = root["frame"] as? Message,
-                  let url = frame["url"] as? String, url.hasPrefix("app://-/"), let id = frame["id"] as? String
+                  frame["parentId"] == nil, let url = frame["url"] as? String, url.hasPrefix(prefix), let id = frame["id"] as? String
             else { throw ClientError.rejected }
             // Only the app's main frame gets the meter. No shared page globals or Node bindings.
             let world = try client.call("Page.createIsolatedWorld", ["frameId": id, "worldName": "PawPeek"], session: session)
             guard let context = world["executionContextId"] as? Int else { throw ClientError.rejected }
-            let page = Page(session: session, context: context)
-            guard try evaluate(script, in: page) as? Bool == true else { throw ClientError.rejected }
-            return page
+            return Page(session: session, context: context, prefix: prefix)
         } catch {
             _ = try? client.call("Target.detachFromTarget", ["sessionId": session])
             throw error
@@ -86,13 +96,25 @@ final class Bridge {
         for id in Array(pages.keys) { detach(id) }
         retries.removeAll()
         script = nil
+        hubCheck = nil
     }
 
     private func update(_ page: Page, status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
                         fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool, upgrade: inout String?,
                         changed: inout Bool, retry: Bool = true) throws -> Bool {
+        if !page.installed {
+            // A Hub window can initially be a settings page or an unrelated local preview.
+            if desktop == .antigravity {
+                if hubCheck == nil {
+                    hubCheck = "(() => {\n" + (try source(["InlineLayout.js", "Antigravity.js"])) + "\nreturn antigravity().accepts(); })()"
+                }
+                guard let hubCheck, try evaluate(hubCheck, in: page) as? Bool == true else { return false }
+            }
+            guard try evaluate(installationScript(), in: page) as? Bool == true else { throw ClientError.rejected }
+            page.installed = true
+        }
         let now = Date()
-        if fields.isEmpty {
+        if desktop != .codex || fields.isEmpty {
             page.source = nil
             page.nextLookup = .distantPast
         } else if !page.key.isEmpty && now >= page.nextLookup {
@@ -103,7 +125,12 @@ final class Bridge {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let key = String(decoding: try encoder.encode(page.key), as: UTF8.self)
-        let data = String(decoding: try encoder.encode(usage), as: UTF8.self)
+        let data: String
+        if desktop == .deepseek, !fields.isEmpty, !page.key.isEmpty {
+            data = String(decoding: try encoder.encode(page.harness.read(page.key)), as: UTF8.self)
+        } else {
+            data = String(decoding: try encoder.encode(usage), as: UTF8.self)
+        }
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
         let fieldsJSON = String(decoding: try encoder.encode(fields), as: UTF8.self)
         let stylesJSON = String(decoding: try encoder.encode(styles), as: UTF8.self)
@@ -143,12 +170,14 @@ final class Bridge {
         var count = 0
         var upgrade: String?
         for target in targets {
-            guard target["type"] as? String == "page", let url = target["url"] as? String,
-                  url.hasPrefix("app://-/"), let id = target["targetId"] as? String else { continue }
+            guard target["type"] as? String == "page", (target["subtype"] as? String ?? "").isEmpty,
+                  let url = target["url"] as? String, let prefix = desktop.pagePrefix(url),
+                  let id = target["targetId"] as? String else { continue }
             live.insert(id)
+            if let page = pages[id], page.prefix != prefix { detach(id) }
             if let retry = retries[id], ProcessInfo.processInfo.systemUptime < retry.deadline { continue }
             do {
-                let page = try pages[id] ?? attach(to: id)
+                let page = try pages[id] ?? attach(to: id, prefix: prefix)
                 pages[id] = page
                 if try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
                               fields: fields, styles: styles, companionScale: companionScale, live2D: live2D,

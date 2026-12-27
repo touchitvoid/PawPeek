@@ -29,7 +29,7 @@ struct InstallerView: View {
                         Text("PawPeek").font(.system(size: 21, weight: .bold, design: .rounded))
                         Text("v" + updates.version).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(tr("趴趴喵 · Codex 用量栏")).foregroundStyle(.secondary)
+                    Text(tr("趴趴喵 · 用量栏")).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let download = updates.download {
@@ -69,7 +69,7 @@ struct InstallerView: View {
                     .shadow(color: violet.opacity(0.09), radius: 9, y: 4)
             }
             .accessibilityElement(children: .ignore).accessibilityLabel(tr("输入框效果预览"))
-            .help(controller.meter.visible.isEmpty ? tr("AI 娘直接趴在输入框上") : tr("示例数据，实际用量会显示在 Codex 输入框上方"))
+            .help(controller.displayMeter.visible.isEmpty ? tr("AI 娘直接趴在输入框上") : controller.desktop.text("示例数据，实际用量会显示在 Codex 输入框上方"))
             .padding(.top, 16).padding(.bottom, 14)
 
             HStack(spacing: 8) {
@@ -106,10 +106,10 @@ struct InstallerView: View {
                 Toggle(tr("显示数据栏"), isOn: $controller.meter.showBar)
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 Spacer()
-                if controller.meter.visible.isEmpty {
+                if controller.displayMeter.visible.isEmpty {
                     Text(tr("仅显示 AI 娘")).font(.caption).foregroundStyle(.secondary)
                 }
-                Button(tr("显示字段") + " (\(controller.meter.selected.count)/\(MeterField.allCases.count))…") {
+                Button(tr("显示字段") + " (\(controller.displayMeter.selected.count)/\(MeterField.allCases.filter(controller.desktop.supports).count))…") {
                     showingFields = true
                 }
                 .foregroundStyle(accent)
@@ -129,7 +129,7 @@ struct InstallerView: View {
                     Text(tr("点击显示")).tag(PopupTrigger.click)
                 }
                 .labelsHidden().pickerStyle(.segmented)
-                .disabled(controller.busy || controller.meter.visible.isEmpty)
+                .disabled(controller.busy || controller.displayMeter.visible.isEmpty)
             }
             .padding(.bottom, 10)
 
@@ -156,7 +156,14 @@ struct InstallerView: View {
                         .resizable().frame(width: 36, height: 36)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Codex").font(.system(size: 15, weight: .semibold))
+                    Picker(tr("客户端"), selection: Binding(get: { controller.desktop }, set: controller.selectDesktop)) {
+                        ForEach(DesktopClient.allCases, id: \.self) { client in
+                            Text(client.name).tag(client)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                    .disabled(controller.busy || controller.attachedPID != nil)
+                    .help(controller.attachedPID == nil ? tr("客户端") : tr("请先退出已接入的客户端，再切换应用。"))
                     Text(controller.clientURL?.path ?? tr("未检测到客户端"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
@@ -231,11 +238,11 @@ struct InstallerView: View {
     }
 
     @ViewBuilder private var preview: some View {
-        let fields = controller.meter.visible
+        let fields = controller.displayMeter.visible
         if fields.isEmpty {
             HStack(spacing: 0) {
                 Image(systemName: "plus").padding(.trailing, 8)
-                Text(tr("给 Codex 发消息"))
+                Text(controller.desktop.text("给 Codex 发消息"))
                 Spacer()
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 17))
             }
@@ -266,7 +273,7 @@ struct InstallerView: View {
                 } else if previous != nil {
                     Divider().frame(height: 14).padding(.horizontal, spacing)
                 }
-                FieldPreview(field: field, meter: controller.meter, size: size,
+                FieldPreview(field: field, meter: controller.displayMeter, size: size,
                              sharedLabel: paired && previousStyle?.hideLabel != true && previousStyle?.text == nil)
             }
         }
@@ -406,14 +413,14 @@ struct FieldChooser: View {
                 ForEach(controller.meter.order, id: \.self) { field in
                     HStack(spacing: 10) {
                         Toggle(field.label.title, isOn: Binding(
-                            get: { !controller.meter.hidden.contains(field) },
+                            get: { !controller.displayMeter.hidden.contains(field) },
                             set: { selected in
                                 if selected { controller.meter.hidden.remove(field) }
                                 else { controller.meter.hidden.insert(field) }
                             }
                         )).toggleStyle(.checkbox)
                         Spacer()
-                        FieldPreview(field: field, meter: controller.meter)
+                        FieldPreview(field: field, meter: controller.displayMeter)
                         Button(tr("样式…")) { editing = field }
                             .buttonStyle(.borderless).foregroundStyle(accent)
                             .accessibilityLabel(tr("{name}样式").replacingOccurrences(of: "{name}", with: field.label.title))
@@ -421,6 +428,8 @@ struct FieldChooser: View {
                             .accessibilityLabel(tr("拖动排序"))
                     }
                     .frame(height: 32).contentShape(Rectangle())
+                    .disabled(!controller.desktop.supports(field))
+                    .opacity(controller.desktop.supports(field) ? 1 : 0.5)
                 }
                 .onMove { source, destination in
                     controller.meter.order.move(fromOffsets: source, toOffset: destination)
@@ -430,10 +439,10 @@ struct FieldChooser: View {
             .clipShape(InstallerFocus.shape)
             .overlay(InstallerFocus.shape.stroke(Color.primary.opacity(0.1)))
             HStack {
-                Text(tr("已选 {n} 项").replacingOccurrences(of: "{n}", with: String(controller.meter.selected.count))).foregroundStyle(accent)
+                Text(tr("已选 {n} 项").replacingOccurrences(of: "{n}", with: String(controller.displayMeter.selected.count))).foregroundStyle(accent)
                 if !controller.meter.showBar {
                     Text(tr("数据栏已关闭，开启后显示所选字段")).foregroundStyle(.secondary)
-                } else if controller.meter.selected.isEmpty {
+                } else if controller.displayMeter.selected.isEmpty {
                     Text(tr("未选择字段，仅显示 AI 娘")).foregroundStyle(.secondary)
                 }
             }
@@ -500,7 +509,7 @@ struct FieldStyleEditor: View {
             HStack {
                 Text(tr("预览")).foregroundStyle(.secondary)
                 Spacer()
-                FieldPreview(field: field, meter: controller.meter, size: 16)
+                FieldPreview(field: field, meter: controller.displayMeter, size: 16)
                 Spacer()
                 Text(tr("无数据")).foregroundStyle(.secondary)
                 Text("—").fontWeight(style.regular ? .regular : .bold).foregroundStyle(style.color(\.empty, in: scheme))
@@ -525,7 +534,7 @@ struct FieldStyleEditor: View {
                 }
                 .labelsHidden().frame(width: 148, alignment: .leading)
             }
-            let mark = style.mark(for: field, hidden: controller.meter.hidden)
+            let mark = style.mark(for: field, hidden: controller.displayMeter.hidden)
             HStack {
                 Text(tr("图标大小")).lineLimit(1).minimumScaleFactor(0.8).frame(width: 86, alignment: .leading)
                 Picker(tr("图标大小"), selection: Binding(get: { style.iconSize ?? 0 }, set: { style.iconSize = $0 == 0 ? nil : $0 })) {

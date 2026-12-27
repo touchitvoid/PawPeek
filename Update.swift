@@ -27,7 +27,7 @@ struct UpdateDownload {
 
 @MainActor final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUserDriver {
     @Published private var titleKey = "检查更新"
-    var title: String { tr(titleKey).replacingOccurrences(of: "{version}", with: latest ?? "") }
+    var title: String { (controller?.desktop ?? .codex).text(titleKey).replacingOccurrences(of: "{version}", with: latest ?? "") }
     @Published private(set) var busy = false
     @Published private(set) var checkingSince: Date?
     @Published private(set) var download: UpdateDownload?
@@ -188,7 +188,7 @@ struct UpdateDownload {
         titleKey = "重启并更新"
         Task {
             let pid = controller.attachedPID
-            let choice = await confirmInstall(version: latest, connected: pid != nil, installed: controller.installed)
+            let choice = await confirmInstall(version: latest, connected: pid != nil, installed: controller.installed, desktop: controller.desktop)
             guard pending != nil else { return }
             switch choice {
             case .restart:
@@ -218,7 +218,7 @@ struct UpdateDownload {
         titleKey = clientPID == nil ? "正在安装…" : "等待 Codex 退出…"
         guard await controller.prepareForUpdate(version: latest, clientPID: clientPID) else {
             titleKey = "重启并更新"
-            await notice(tr("未能重启"), detail: tr("请正常退出 Codex 后再试。不会强制结束正在运行的任务。"))
+            await notice(tr("未能重启"), detail: controller.desktop.text("请正常退出 Codex 后再试。不会强制结束正在运行的任务。"))
             busy = false
             return
         }

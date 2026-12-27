@@ -4,6 +4,59 @@ typealias Message = [String: Any]
 
 enum ClientError: Error { case launch, disconnected, timeout, rejected, missingResources }
 
+enum DesktopClient: String, CaseIterable {
+    case codex, deepseek, antigravity
+
+    var name: String {
+        switch self {
+        case .codex: return "Codex"
+        case .deepseek: return "DeepSeek Harness"
+        case .antigravity: return "Antigravity"
+        }
+    }
+
+    var identifier: String {
+        switch self {
+        case .codex: return "com.openai.codex"
+        case .deepseek: return "com.deepseek.harness"
+        case .antigravity: return "com.google.antigravity"
+        }
+    }
+
+    var bundle: Bundle? {
+        let roots = [URL(fileURLWithPath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+        let names = self == .codex ? ["ChatGPT", "Codex"] : [name]
+        for root in roots {
+            for product in names {
+                if let app = Bundle(url: root.appendingPathComponent(product + ".app")), app.bundleIdentifier == identifier,
+                   let binary = app.executableURL, names.contains(binary.lastPathComponent) {
+                    return app
+                }
+            }
+        }
+        return nil
+    }
+
+    func text(_ key: String) -> String {
+        tr(key).replacingOccurrences(of: "Codex", with: name)
+    }
+
+    // Pin the isolated world to this client's main origin, including the Hub's ephemeral port.
+    func pagePrefix(_ url: String) -> String? {
+        let prefix: String
+        switch self {
+        case .codex: prefix = "app://-/"
+        case .deepseek: return url == "dsh-app://app/" ? url : nil
+        case .antigravity:
+            guard url.hasPrefix("http://127.0.0.1:"), let page = URLComponents(string: url),
+                  page.path == "/" || page.path.hasPrefix("/c/"), let port = page.port,
+                  (1...65535).contains(port) else { return nil }
+            prefix = "http://127.0.0.1:\(port)/"
+        }
+        return url.hasPrefix(prefix) ? prefix : nil
+    }
+}
+
 // Only the parent and the client it starts have access to the two pipes.
 final class Client {
     let pid: pid_t

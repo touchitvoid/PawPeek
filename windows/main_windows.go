@@ -28,6 +28,27 @@ var (
 	user   = syscall.NewLazyDLL("user32.dll")
 )
 
+type desktopApp struct {
+	kind, name, publisher string
+}
+
+// The settings window remembers only this index. Each shortcut owns its own selection.
+var desktopApps = [...]desktopApp{
+	{"codex", "Codex", ""},
+	{"deepseek", "DeepSeek Harness", "Hangzhou DeepSeek Artificial Intelligence Co., Ltd."},
+	{"antigravity", "Antigravity", "Google LLC"},
+}
+
+func desktopText(kind, key string) string {
+	text := tr(key)
+	for _, app := range desktopApps {
+		if app.kind == kind {
+			return strings.ReplaceAll(text, "Codex", app.name)
+		}
+	}
+	return text
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--self-check" {
 		for _, lang := range languageOptions[2:] {
@@ -49,6 +70,8 @@ func main() {
 		_, dragonErr := webp.Decode(bytes.NewReader(bundle.GPTDragon))
 		if iconErr != nil || artErr != nil || droolErr != nil || dragonErr != nil || appName == "" || !stableVersion.MatchString(version) ||
 			!strings.Contains(pulseScript, "function installPulse(") ||
+			!strings.Contains(pulseScript, "function deepSeekHarness(") ||
+			!strings.Contains(pulseScript, "function antigravity(") ||
 			!strings.Contains(pulseScript, "class PulseHistory") ||
 			!strings.Contains(pulseScript, "function liveCompanions(") ||
 			!strings.Contains(pulseScript, "function dragonRig(") ||
@@ -63,7 +86,15 @@ func main() {
 	}
 
 	runtime.LockOSThread()
-	launch := len(os.Args) > 1 && os.Args[1] == launchArg
+	launch := -1
+	if len(os.Args) > 1 {
+		for index, app := range desktopApps {
+			if os.Args[1] == app.launchArg() {
+				launch = index
+				break
+			}
+		}
+	}
 	name, _ := syscall.UTF16PtrFromString(`Local\io.github.touchitvoid.PawPeek`)
 	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if mutex == 0 {
@@ -78,8 +109,13 @@ func main() {
 			if window != 0 {
 				user.NewProc("ShowWindowAsync").Call(window, 9) // SW_RESTORE
 				user.NewProc("SetForegroundWindow").Call(window)
-				if launch {
-					user.NewProc("PostMessageW").Call(window, wmLaunch, 0, 0)
+				if launch >= 0 {
+					// Older installers treat every wmLaunch as a request to open Codex.
+					message := uintptr(wmLaunch)
+					if launch != 0 {
+						message = wmLaunchOther
+					}
+					user.NewProc("PostMessageW").Call(window, message, uintptr(launch), 0)
 				}
 				return
 			}
@@ -157,7 +193,49 @@ func installRoots() []string {
 	return roots
 }
 
-func findClient(selected string) string {
+func desktopKind(executable string) string {
+	if executable == "" {
+		return ""
+	}
+	for _, app := range desktopApps {
+		if strings.EqualFold(executable, app.findClient(executable)) {
+			return app.kind
+		}
+	}
+	return ""
+}
+
+func (app desktopApp) findClient(selected string) string {
+	if app.kind != "codex" {
+		name := app.name + ".exe"
+		if selected != "" && !strings.EqualFold(filepath.Base(selected), name) {
+			return ""
+		}
+		for _, root := range installRoots() {
+			path := filepath.Join(root, app.name, name)
+			if selected != "" {
+				if rel, err := filepath.Rel(root, selected); err != nil || !filepath.IsLocal(rel) {
+					continue
+				}
+				path = filepath.Join(filepath.Dir(selected), name)
+				if !strings.EqualFold(selected, path) {
+					continue
+				}
+			}
+			if fixedDrive(path) && localExecutable(path) &&
+				localExecutable(filepath.Join(filepath.Dir(path), "resources", "app.asar")) && app.matchesDesktop(path) {
+				return path
+			}
+		}
+		return ""
+	}
+	if selected != "" {
+		switch strings.ToLower(filepath.Base(selected)) {
+		case "codex.exe", "chatgpt.exe", "chatgpt-desktop.exe":
+		default:
+			return ""
+		}
+	}
 	dirs := packageApps(codexFamily)
 	if alias := desktopAlias(dirs, selected); alias != "" {
 		return alias
@@ -192,6 +270,110 @@ func findClient(selected string) string {
 		}
 	}
 	return ""
+}
+
+func systemDirectory() string {
+	var dir [260]uint16
+	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&dir[0])), uintptr(len(dir)))
+	if n == 0 || n >= uintptr(len(dir)) {
+		return ""
+	}
+	return syscall.UTF16ToString(dir[:n])
+}
+
+// Both desktop apps install into user-writable locations. Check the publisher
+// from the verified signature and the signed product name before sharing pipes.
+func (app desktopApp) matchesDesktop(path string) bool {
+	system := systemDirectory()
+	if system == "" || app.publisher == "" {
+		return false
+	}
+	trust := syscall.NewLazyDLL(filepath.Join(system, "wintrust.dll"))
+	verify := trust.NewProc("WinVerifyTrust")
+	provider := trust.NewProc("WTHelperProvDataFromStateData")
+	signer := trust.NewProc("WTHelperGetProvSignerFromChain")
+	certificate := trust.NewProc("WTHelperGetProvCertFromChain")
+	if verify.Find() != nil || provider.Find() != nil || signer.Find() != nil || certificate.Find() != nil {
+		return false
+	}
+	// WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_FILE_INFO and WINTRUST_DATA.
+	action := syscall.GUID{Data1: 0xaac56b, Data2: 0xcd44, Data3: 0x11d0, Data4: [8]byte{0x8c, 0xc2, 0, 0xc0, 0x4f, 0xc2, 0x95, 0xee}}
+	var file struct {
+		size            uint32
+		path            *uint16
+		handle, subject uintptr
+	}
+	file.size, file.path = uint32(unsafe.Sizeof(file)), wide(path)
+	var data struct {
+		size                   uint32
+		callback, client       uintptr
+		ui, revocation, choice uint32
+		file                   unsafe.Pointer
+		action                 uint32
+		state, url             uintptr
+		flags, context         uint32
+		settings               uintptr
+	}
+	data.size, data.file = uint32(unsafe.Sizeof(data)), unsafe.Pointer(&file)
+	data.ui, data.choice, data.action, data.flags = 2, 1, 1, 0x1000 // No UI, file, verify, cached certificates only.
+	result, _, _ := verify.Call(^uintptr(0), uintptr(unsafe.Pointer(&action)), uintptr(unsafe.Pointer(&data)))
+	defer func() {
+		data.action = 2 // WTD_STATEACTION_CLOSE
+		verify.Call(^uintptr(0), uintptr(unsafe.Pointer(&action)), uintptr(unsafe.Pointer(&data)))
+	}()
+	if result != 0 || data.state == 0 {
+		return false
+	}
+	chain, _, _ := provider.Call(data.state)
+	if chain == 0 {
+		return false
+	}
+	leaf, _, _ := signer.Call(chain, 0, 0, 0)
+	if leaf == 0 {
+		return false
+	}
+	entry, _, _ := certificate.Call(leaf, 0)
+	if entry == 0 {
+		return false
+	}
+	var cert struct { // CRYPT_PROVIDER_CERT prefix
+		size    uint32
+		context uintptr
+	}
+	kernel.NewProc("RtlMoveMemory").Call(uintptr(unsafe.Pointer(&cert)), entry, unsafe.Sizeof(cert))
+	if cert.context == 0 {
+		return false
+	}
+	var publisher [256]uint16
+	crypt := syscall.NewLazyDLL(filepath.Join(system, "crypt32.dll"))
+	n, _, _ := crypt.NewProc("CertGetNameStringW").Call(cert.context, 4, 0, 0,
+		uintptr(unsafe.Pointer(&publisher[0])), uintptr(len(publisher))) // CERT_NAME_SIMPLE_DISPLAY_TYPE
+	if n <= 1 || syscall.UTF16ToString(publisher[:]) != app.publisher {
+		return false
+	}
+
+	version := syscall.NewLazyDLL(filepath.Join(system, "version.dll"))
+	size, _, _ := version.NewProc("GetFileVersionInfoSizeW").Call(uintptr(unsafe.Pointer(file.path)), 0)
+	if size == 0 || size > 1<<20 {
+		return false
+	}
+	block := make([]byte, size)
+	if ok, _, _ := version.NewProc("GetFileVersionInfoW").Call(uintptr(unsafe.Pointer(file.path)), 0, size,
+		uintptr(unsafe.Pointer(&block[0]))); ok == 0 {
+		return false
+	}
+	query := version.NewProc("VerQueryValueW")
+	var translation *[2]uint16
+	var length uint32
+	if ok, _, _ := query.Call(uintptr(unsafe.Pointer(&block[0])), uintptr(unsafe.Pointer(wide(`\VarFileInfo\Translation`))),
+		uintptr(unsafe.Pointer(&translation)), uintptr(unsafe.Pointer(&length))); ok == 0 || translation == nil || length < 4 {
+		return false
+	}
+	key := fmt.Sprintf(`\StringFileInfo\%04x%04x\ProductName`, translation[0], translation[1])
+	var product *uint16
+	ok, _, _ := query.Call(uintptr(unsafe.Pointer(&block[0])), uintptr(unsafe.Pointer(wide(key))),
+		uintptr(unsafe.Pointer(&product)), uintptr(unsafe.Pointer(&length)))
+	return ok != 0 && product != nil && length <= 256 && syscall.UTF16ToString(unsafe.Slice(product, length)) == app.name
 }
 
 func fixedDrive(path string) bool {

@@ -26,6 +26,8 @@ jobs:
           for script in live/*.js; do node --check "$script"; done
           node --check Sparkline.js
           node --check InlineLayout.js
+          node --check DeepSeekHarness.js
+          node --check Antigravity.js
       - name: Build and verify disk image
         run: |
           ./scripts/package-macos.sh

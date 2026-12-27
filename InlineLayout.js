@@ -15,8 +15,9 @@ function pulseVisible(node) {
         node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
 }
 
-function pulseEdge(host) {
+function pulseEdge(host, desktop) {
     const row = pulseInputRow(host);
+    if (desktop) return row && (desktop.edge?.(row) ?? row.getBoundingClientRect().top);
     const card = row?.matches(composerSurface) ? row : row?.querySelector(composerSurface) || row;
     let top = card?.getBoundingClientRect().top;
     // A visible queue covers the card's top edge. Rest on the queue until it disappears.
@@ -54,13 +55,14 @@ function pulseThinking(host, thread) {
     return false;
 }
 
-function attachPulse(render) {
+function attachPulse(render, desktop = null) {
     const host = document.createElement("div");
     host.setAttribute("data-paw-peek", "");
     host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;pointer-events:none!important";
     const shadow = host.attachShadow({ mode: "open" });
     let thread = null, pending = null, details = null, disposed = false, artOnly = false;
     let scheduled = null, rendered = null, cast = null;
+    const currentThread = desktop ? () => desktop.thread() : pulseThread;
 
     function syncFocus() {
         const editor = document.activeElement;
@@ -74,6 +76,7 @@ function attachPulse(render) {
     window.addEventListener("blur", syncFocus);
 
     function composerRow() {
+        if (desktop) return desktop.composerRow();
         const footerSelector = '[data-thread-scroll-footer="true"],[data-pip-obstacle="thread-footer"],[class^="footer-"],.thread-composer-column';
         let bodies = [...document.querySelectorAll('[data-composer-body],[class*="ComposerLayoutBody-"]')].filter(pulseVisible);
         if (!bodies.length) {
@@ -123,10 +126,11 @@ function attachPulse(render) {
         host.remove();
     }
 
-    function sync(current = pulseThread()) {
+    function sync(current = currentThread()) {
         clearTimeout(scheduled);
         scheduled = null;
         if (thread === null || disposed) return;
+        if (desktop && !desktop.accepts()) return clear();
         if (current !== thread && !artOnly) return clear();
         thread = current;
         const row = composerRow();
@@ -165,13 +169,14 @@ function attachPulse(render) {
             rendered = pending.signature;
             pending = null;
         }
-        const timer = artOnly || cast ? pulseTimerBottom(host) : -Infinity;
-        cast?.update(current, pulseThinking(host, current) ? "think" : Number.isFinite(timer) ? "work" : "idle", data);
+        const timer = !desktop && (artOnly || cast) ? pulseTimerBottom(host) : -Infinity;
+        cast?.update(current, desktop ? desktop.activity() :
+            pulseThinking(host, current) ? "think" : Number.isFinite(timer) ? "work" : "idle", data);
         if (artOnly || Number.isFinite(timer)) {
             // Measure the unshifted wrapper so nested margins and row gaps never accumulate.
             const art = shadow.querySelector(".companions");
             const box = art.parentElement.getBoundingClientRect();
-            const gap = artOnly ? pulseEdge(host) - box.bottom : 0;
+            const gap = artOnly ? pulseEdge(host, desktop) - box.bottom : 0;
             const headroom = cast ? art.getBoundingClientRect().height / 4 : 0;
             const overlap = timer - host.getBoundingClientRect().top - gap + headroom;
             if (artOnly) art.style.translate = `0 ${gap}px`;
@@ -187,6 +192,7 @@ function attachPulse(render) {
         if (scheduled !== null) return;
         if (records.some(record => {
             const node = record.target;
+            if (desktop) return node !== host && (record.type !== "characterData" || !!cast);
             if (record.type === "characterData") return cast && node.parentElement?.closest("[data-response-starting]");
             if (node === host) return false;
             if (cast && (node.closest(activityMarker) || record.attributeName === "data-response-starting" ||
@@ -207,8 +213,8 @@ function attachPulse(render) {
         if (document.hidden || thread === null) return;
         observer.observe(document.documentElement, {
             childList: true, subtree: true, characterData: true,
-            attributeFilter: ["data-response-update-thread", "data-response-starting", "data-shimmer-visibility-root",
-                "hidden", "inert", "aria-hidden", "class", "style"]
+            attributeFilter: ["hidden", "inert", "aria-hidden", "class", "style", ...(desktop ? desktop.attributes ?? [] :
+                ["data-response-update-thread", "data-response-starting", "data-shimmer-visibility-root"])]
         });
     }
 
@@ -225,7 +231,7 @@ function attachPulse(render) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = pulseThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans", live2D = false) {
+        update(data, current = currentThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans", live2D = false) {
             if (disposed) return;
             const hideBar = fields?.length === 0;
             if (data == null || (!current && !hideBar)) return clear();
@@ -284,14 +290,32 @@ function pulseThread() {
     return ids.size || title === "Codex" || title === "ChatGPT" ? "" : title;
 }
 
-function installPulse() {
-    if (location.protocol !== "app:" || location.hostname !== "-") return;
+function installPulse(kind = "codex") {
+    const desktop = kind === "deepseek" ? deepSeekHarness() : kind === "antigravity" ? antigravity() : null;
+    if (window !== window.top || (desktop ? !desktop.accepts() : kind !== "codex" || !location.href.startsWith("app://-/"))) return false;
     globalThis.pawPeek?.dispose();
-    const view = attachPulse(renderPulse);
+    const view = attachPulse(renderPulse, desktop);
     let expiry;
     globalThis.pawPeek = {
         refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language, live2D) {
-            const current = pulseThread();
+            if (desktop && !desktop.accepts()) {
+                view.update(null);
+                return {key: "", mounted: false};
+            }
+            const current = desktop ? desktop.thread() : pulseThread();
+            if (desktop) {
+                // Other clients expose different subsets. Never carry a previous session's metrics into a new composer.
+                const native = current && fields?.length ? desktop.usage() : null;
+                data = {...(current && expected === current ? data : null)};
+                // A live context ring can get ahead of the on-disk checkpoint during streaming.
+                if (native?.context != null && Math.round(100 * native.context) !== Math.round(100 * data.context)) {
+                    delete data.contextTokens;
+                    delete data.window;
+                    data.context = native.context;
+                }
+                if (native?.turns != null) data.turns = native.turns;
+                fields = (fields ?? []).filter(key => Number.isFinite(data[key]) && data[key] >= 0);
+            }
             const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
@@ -303,13 +327,13 @@ function installPulse() {
             const bar = host?.shadowRoot?.querySelector(".pulse")?.getBoundingClientRect();
             const companions = host?.shadowRoot?.querySelector(".companions");
             const art = companions?.getBoundingClientRect();
-            const edge = pulseEdge(host);
+            const edge = pulseEdge(host, desktop);
             const surface = artOnly ? edge : bar?.top;
-            const mounted = !!(art?.height && art.width && !host.closest(composerSurface) &&
+            const mounted = !!(art?.height && art.width && (desktop || !host.closest(composerSurface)) &&
                 [...companions.querySelectorAll("img:not([hidden])")].every(image => image.naturalWidth) &&
                 art.bottom >= surface && art.bottom <= surface + 6 &&
                 (artOnly ? !bar?.height : bar?.height && bar.width && bar.bottom < edge) &&
-                pulseTimerBottom(host) <= art.top - (live2D ? art.height / 4 : 0) + 0.1);
+                (desktop || pulseTimerBottom(host) <= art.top - (live2D ? art.height / 4 : 0) + 0.1));
             return {key: current, mounted, upgrade};
         },
         dispose() {
@@ -317,4 +341,5 @@ function installPulse() {
             view.dispose();
         }
     };
+    return true;
 }

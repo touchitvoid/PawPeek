@@ -49,6 +49,16 @@ enum MeterField: String, CaseIterable, Encodable {
     }
 }
 
+extension DesktopClient {
+    func supports(_ field: MeterField) -> Bool {
+        switch self {
+        case .codex: return true
+        case .deepseek: return [.cache, .sessionTokens, .contextTokens, .context, .input, .turns].contains(field)
+        case .antigravity: return field == .context || field == .turns
+        }
+    }
+}
+
 struct FieldStyle: Codable, Equatable {
     static let iconSizes = 8...20
     var value, label, iconColor, empty, good, warn, bad: String?
@@ -175,6 +185,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             if oldValue.visible != meter.visible || oldValue.visibleStyles != meter.visibleStyles { refresh() }
         }
     }
+    // Selecting a client must not overwrite the user's saved choices for the others.
+    var displayMeter: MeterSettings {
+        var result = meter
+        for field in meter.order where !desktop.supports(field) { result.hidden.insert(field) }
+        return result
+    }
     @Published var companionGroup = CompanionGroup(rawValue: UserDefaults.standard.string(forKey: "companionGroup") ?? "") ?? .classic {
         didSet {
             UserDefaults.standard.set(companionGroup.rawValue, forKey: "companionGroup")
@@ -236,6 +252,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         }
     }
     @Published private(set) var installed = UserDefaults.standard.bool(forKey: "autoAttach")
+    @Published private(set) var desktop = DesktopClient(rawValue: UserDefaults.standard.string(forKey: "desktopClient") ?? "") ?? .codex
     @Published private(set) var busy = false
     @Published private(set) var clientURL: URL?
     @Published private var running = false
@@ -246,19 +263,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     @MainActor private lazy var updates = UpdateChecker(controller: self)
     private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .utility)
     private let log = Logger(subsystem: "io.github.touchitvoid.pawpeek", category: "attachment")
-    private var executable: URL? { clientBundle?.executableURL?.standardizedFileURL }
-    private var clientBundle: Bundle? {
-        let roots = [URL(fileURLWithPath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
-        for root in roots {
-            for name in ["ChatGPT.app", "Codex.app"] {
-                if let app = Bundle(url: root.appendingPathComponent(name)), app.bundleIdentifier == "com.openai.codex",
-                   let binary = app.executableURL, ["ChatGPT", "Codex"].contains(binary.lastPathComponent) {
-                    return app
-                }
-            }
-        }
-        return nil
-    }
+    private var executable: URL? { desktop.bundle?.executableURL?.standardizedFileURL }
     private let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex")
     @Published private var bridge: Bridge?
     var attachedPID: pid_t? { bridge?.clientPID }
@@ -273,28 +278,42 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     private var relaunch: (version: String, resume: Bool)?
 
     private var clients: [NSRunningApplication] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+        NSRunningApplication.runningApplications(withBundleIdentifier: desktop.identifier)
             .filter { !$0.isTerminated && $0.executableURL?.standardizedFileURL == executable }
+    }
+
+    func selectDesktop(_ next: DesktopClient) {
+        // The private pipes must stay open until the attached child exits.
+        guard !busy, bridge == nil, next != desktop else { return }
+        launchCheck?.invalidate()
+        lastRetry = nil
+        message = ""
+        desktop = next
+        UserDefaults.standard.set(next.rawValue, forKey: "desktopClient")
+        detect()
     }
 
     var actionTitle: String {
         if busy { return tr("正在处理…") }
         if installed && !loginReady { return tr("打开登录项设置") }
-        guard clientURL != nil else { return tr("重新检测 Codex") }
-        if !installed { return tr("安装到 Codex") }
+        guard clientURL != nil else { return desktop.text("重新检测 Codex") }
+        if !installed { return desktop.text("安装到 Codex") }
         if bridge != nil { return enabled ? tr("隐藏全部") : tr("显示全部") }
-        return running ? tr("重启并接入 Codex") : tr("打开 Codex")
+        return desktop.text(running ? "重启并接入 Codex" : "打开 Codex")
     }
 
     var detail: String {
-        if !message.isEmpty { return tr(message).replacingOccurrences(of: "{n}", with: String(connectedWindows)) }
+        if !message.isEmpty { return desktop.text(message).replacingOccurrences(of: "{n}", with: String(connectedWindows)) }
         if installed && !loginReady { return tr("请在系统设置的登录项中允许 PawPeek，以便下次登录时自动接入。") }
-        guard clientURL != nil else { return tr("请先将 Codex 或 ChatGPT 放入「应用程序」，再重新检测。") }
-        if !installed {
-            return tr("安装会添加 PawPeek 登录项，不会中断当前对话。\n以后从 Dock 启动 Codex 时，客户端会自动重开一次。")
+        guard clientURL != nil else {
+            return desktop == .codex ? tr("请先将 Codex 或 ChatGPT 放入「应用程序」，再重新检测。") :
+                tr("请先将 {client} 放入「应用程序」，再重新检测。").replacingOccurrences(of: "{client}", with: desktop.name)
         }
-        if running { return tr("当前客户端尚未接入。可以等任务结束后重启，或下次打开时自动接入。") }
-        return tr("下次打开 Codex 时自动接入。关掉这个窗口后，重新打开 PawPeek 即可管理或卸载。")
+        if !installed {
+            return desktop.text("安装会添加 PawPeek 登录项，不会中断当前对话。\n以后从 Dock 启动 Codex 时，客户端会自动重开一次。")
+        }
+        if running { return desktop.text("当前客户端尚未接入。可以等任务结束后重启，或下次打开时自动接入。") }
+        return desktop.text("下次打开 Codex 时自动接入。关掉这个窗口后，重新打开 PawPeek 即可管理或卸载。")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -325,7 +344,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 
     private func detect() {
-        clientURL = clientBundle?.bundleURL
+        clientURL = desktop.bundle?.bundleURL
         running = !clients.isEmpty
         loginReady = SMAppService.mainApp.status == .enabled
     }
@@ -431,8 +450,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             }
         } else if let client = clients.first {
             let alert = NSAlert()
-            alert.messageText = tr("重启客户端并接入 PawPeek？")
-            alert.informativeText = tr("正在运行的任务可能中断。你也可以等任务完成后再打开客户端。")
+            alert.messageText = desktop.text("重启客户端并接入 PawPeek？")
+            alert.informativeText = desktop.text("正在运行的任务可能中断。你也可以等任务完成后再打开客户端。")
             alert.addButton(withTitle: tr("重启并接入"))
             alert.addButton(withTitle: tr("取消"))
             if alert.runModal() == .alertFirstButtonReturn { startClient(replacing: client) }
@@ -460,21 +479,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 
     @objc private func didTerminate(_ note: Notification) {
-        if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.openai.codex" {
+        if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == desktop.identifier {
             running = !clients.isEmpty
         }
     }
 
     @objc private func didLaunch(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.bundleIdentifier == "com.openai.codex", !app.isTerminated else { return }
+              app.bundleIdentifier == desktop.identifier, !app.isTerminated, app.executableURL?.standardizedFileURL == executable else { return }
         running = true
         checkForNewClient()
     }
 
     @objc private func didActivate(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.bundleIdentifier == "com.openai.codex" else { return }
+              app.bundleIdentifier == desktop.identifier else { return }
         if app.processIdentifier == attachedPID {
             refresh()
         } else if let date = app.launchDate, (0..<5).contains(-date.timeIntervalSinceNow) {
@@ -535,10 +554,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         guard installed, bridge == nil, !busy else { return }
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path),
               companionFiles.values.allSatisfy({ Bundle.main.url(forResource: $0, withExtension: nil) != nil }),
-              Bundle.main.url(forResource: "Pixel", withExtension: "js") != nil,
-              Bundle.main.url(forResource: "Live2D", withExtension: "js") != nil,
-              Bundle.main.url(forResource: "Sparkline", withExtension: "js") != nil,
-              Bundle.main.url(forResource: "InlineLayout", withExtension: "js") != nil else {
+              Bridge.scripts.allSatisfy({ Bundle.main.url(forResource: $0, withExtension: nil) != nil }) else {
             message = "未找到 Codex 客户端或内嵌组件"
             return
         }
@@ -581,7 +597,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         do {
             guard let executable, let resources = Bundle.main.resourceURL else { throw ClientError.missingResources }
             let client = try Client(app: executable)
-            bridge = Bridge(client: client, home: home, resources: resources)
+            bridge = Bridge(client: client, desktop: desktop, home: home, resources: resources)
             busy = false
             enabled = true
             let pid = client.pid
@@ -655,8 +671,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let companions = companionSelection
         let scale = companionScale
         let animate = live2D
-        let fields = meter.visible
-        let styles = meter.visibleStyles
+        let settings = displayMeter
+        let fields = settings.visible
+        let styles = settings.visibleStyles
         worker.async {
             let result = try? bridge.refresh(status: status, language: locale, theme: theme, trigger: trigger, companions: companions,
                                              fields: fields, styles: styles, companionScale: scale, live2D: animate)
@@ -678,7 +695,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 let interval = max(self.retryDelay, downloading || (active && now < self.fastUntil) ? 0.5 : (active ? 2 : 5))
                 let current = locale == currentLanguage && trigger == self.popupTrigger && companions == self.companionSelection
                     && scale == self.companionScale && animate == self.live2D
-                    && fields == self.meter.visible && styles == self.meter.visibleStyles
+                    && fields == self.displayMeter.visible && styles == self.displayMeter.visibleStyles
                 let delay = current ? interval : 0
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
                     owner?.refresh()
@@ -706,9 +723,13 @@ if CommandLine.arguments.contains("--self-check") {
     guard bundle.bundleIdentifier == "io.github.touchitvoid.pawpeek",
           languageOptions.dropFirst(2).allSatisfy({ translations[$0.code]?["语言"] != nil }),
           let dir = bundle.resourceURL,
+          Bridge.scripts.allSatisfy({ bundle.url(forResource: $0, withExtension: nil) != nil }),
           let layout = try? String(contentsOf: dir.appendingPathComponent("InlineLayout.js"), encoding: .utf8),
           layout.contains("globalThis.pawPeek ="),
-          bundle.url(forResource: "Sparkline", withExtension: "js") != nil,
+          let harness = try? String(contentsOf: dir.appendingPathComponent("DeepSeekHarness.js"), encoding: .utf8),
+          harness.contains("function deepSeekHarness("),
+          let hub = try? String(contentsOf: dir.appendingPathComponent("Antigravity.js"), encoding: .utf8),
+          hub.contains("function antigravity("),
           let live = try? String(contentsOf: dir.appendingPathComponent("Live2D.js"), encoding: .utf8),
           live.contains("function liveCompanions("), live.contains("function dragonRig("), live.contains("function dragonCut("),
           rigs.allSatisfy({ live.contains("function rig\($0)(") }),

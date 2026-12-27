@@ -95,7 +95,7 @@ try {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $target
     $info.UseShellExecute = $true
-    if ($mode -eq 'reconnect') { $info.Arguments = '--launch-codex' }
+    if ($mode -eq 'reconnect') { $info.Arguments = $messages.launchArg }
     $app = [Diagnostics.Process]::Start($info)
     if (!$app -or $app.WaitForExit(2000)) { throw $messages.startFailed }
     $replaced = $false
@@ -129,14 +129,13 @@ try {
 
 // Stage on the destination volume. A delayed update must not trust a file
 // that could have changed in Downloads since the original verification.
-func (u *downloadedUpdate) prepare() (io.WriteCloser, error) {
+func (u *downloadedUpdate) prepare(app desktopApp) (io.WriteCloser, error) {
 	target, err := os.Executable()
 	if err != nil || !fixedDrive(target) || !localExecutable(target) || !strings.EqualFold(filepath.Ext(target), ".exe") {
 		return nil, errors.New(tr("请从本机固定目录启动 PawPeek 后再更新。"))
 	}
-	var system [260]uint16
-	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&system[0])), uintptr(len(system)))
-	if n == 0 || n >= uintptr(len(system)) {
+	system := systemDirectory()
+	if system == "" {
 		return nil, errors.New(tr("无法定位系统更新组件。"))
 	}
 	src, err := os.Open(u.path)
@@ -153,7 +152,7 @@ func (u *downloadedUpdate) prepare() (io.WriteCloser, error) {
 		os.Remove(dir)
 		return nil, err
 	}
-	permit, err := u.startHelper(target, next, syscall.UTF16ToString(system[:n]))
+	permit, err := u.startHelper(target, next, system, app)
 	if err != nil {
 		os.Remove(next)
 		os.Remove(dir)
@@ -161,7 +160,7 @@ func (u *downloadedUpdate) prepare() (io.WriteCloser, error) {
 	return permit, err
 }
 
-func (u *downloadedUpdate) startHelper(target, next, system string) (io.WriteCloser, error) {
+func (u *downloadedUpdate) startHelper(target, next, system string, app desktopApp) (io.WriteCloser, error) {
 	if err := markDownload(next); err != nil {
 		return nil, errors.New(tr("安装目录无法保留 Windows 下载来源标记。"))
 	}
@@ -171,6 +170,7 @@ func (u *downloadedUpdate) startHelper(target, next, system string) (io.WriteClo
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	// Pass translations as data, never as part of the PowerShell command.
 	messages, _ := json.Marshal(map[string]string{
+		"launchArg":       app.launchArg(),
 		"packageChanged":  tr("更新文件或下载来源标记已改变。"),
 		"originalChanged": tr("原程序已被替换，更新已取消。"),
 		"backupFailed":    tr("原程序备份校验失败。"),
@@ -180,7 +180,7 @@ func (u *downloadedUpdate) startHelper(target, next, system string) (io.WriteClo
 		"startFailed":     tr("新版未能正常启动。"),
 		"restored":        tr("已恢复旧版。"),
 		"checkBackup":     tr("无法自动恢复，请检查备份："),
-		"reconnect":       tr("请在恢复后从「Codex (PawPeek)」手动打开客户端。"),
+		"reconnect":       desktopText(app.kind, "请在恢复后从「Codex (PawPeek)」手动打开客户端。"),
 		"reopen":          tr("请手动重新打开 PawPeek。"),
 		"title":           tr("PawPeek 更新失败"),
 	})
@@ -252,10 +252,10 @@ func (t *installer) askUpdate() {
 	flags := uintptr(0x124) // MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
 	attached := t.running && t.installed
 	if attached {
-		message = tr("新版已下载并通过校验。现在重启并更新？\n\n是：请求正常退出 Codex，更新后重新接入。运行中的任务可能中断。\n否：等你退出 Codex 后自动更新，不重新打开 Codex。\n取消：稍后再决定。")
+		message = desktopText(t.desktop.kind, "新版已下载并通过校验。现在重启并更新？\n\n是：请求正常退出 Codex，更新后重新接入。运行中的任务可能中断。\n否：等你退出 Codex 后自动更新，不重新打开 Codex。\n取消：稍后再决定。")
 		flags = 0x223 // MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3
 	} else if t.running {
-		message = tr("Codex 仍在运行。是否等你退出客户端后自动更新 PawPeek？")
+		message = desktopText(t.desktop.kind, "Codex 仍在运行。是否等你退出客户端后自动更新 PawPeek？")
 	}
 	choice, _, _ := user.NewProc("MessageBoxW").Call(t.window, uintptr(unsafe.Pointer(wide(message))),
 		uintptr(unsafe.Pointer(wide(tr("PawPeek · 重启并更新")))), flags)
@@ -278,9 +278,9 @@ func (t *installer) applyUpdate(reconnect bool) {
 	t.applying, t.checking, t.manualUpdate = true, true, true
 	user.NewProc("EnableWindow").Call(t.window, 0)
 	t.render()
-	pending := t.pending
+	pending, app := t.pending, t.desktop
 	go func() {
-		permit, err := pending.prepare()
+		permit, err := pending.prepare(app)
 		t.post(func() {
 			if err != nil {
 				t.pending = nil
@@ -293,11 +293,11 @@ func (t *installer) applyUpdate(reconnect bool) {
 				return
 			}
 			if !reconnect {
-				t.updateFailed(errors.New(tr("客户端已重新打开，请稍后重试。")))
+				t.updateFailed(errors.New(desktopText(app.kind, "客户端已重新打开，请稍后重试。")))
 				return
 			}
 			if ok, _, _ := user.NewProc("SetTimer").Call(t.window, exitTimer, 60000, 0); ok == 0 {
-				t.updateFailed(errors.New(tr("无法等待 Codex 退出。")))
+				t.updateFailed(errors.New(desktopText(app.kind, "无法等待 Codex 退出。")))
 				return
 			}
 			t.closeRequested.Store(true)
@@ -314,7 +314,7 @@ func (t *installer) updateFailed(err error) {
 		t.permit.Close()
 		t.permit = nil
 		if !t.running && t.installed {
-			message += "\n" + tr("如需重新接入，请手动点击「打开 Codex」。")
+			message += "\n" + desktopText(t.desktop.kind, "请在恢复后从「Codex (PawPeek)」手动打开客户端。")
 		}
 	}
 	t.applying = false
