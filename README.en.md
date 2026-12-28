@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English** · [日本語](README.ja.md)
 
-PawPeek adds a usage bar and illustrated companions above the message box in the Codex desktop app. See how fast Codex responds, how many tokens you’ve used, and how much context you have left. You can also hide the bar and keep just the companions.
+PawPeek adds a usage bar and illustrated companions above the message box in Codex, DeepSeek Harness, and Antigravity on desktop. See response speed, how many tokens you’ve used, and how much context you have left. You can also hide the bar and keep just the companions.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/preview-dark.png">
@@ -11,7 +11,7 @@ PawPeek adds a usage bar and illustrated companions above the message box in the
 
 ## Get started
 
-Install Codex with local session support, then download PawPeek from [GitHub Releases](https://github.com/touchitvoid/PawPeek/releases).
+Install the desktop apps you want to connect, then download PawPeek from [GitHub Releases](https://github.com/touchitvoid/PawPeek/releases).
 
 | System | Download | Setup |
 | --- | --- | --- |
@@ -19,17 +19,17 @@ Install Codex with local session support, then download PawPeek from [GitHub Rel
 | Windows x64 (preview) | `PawPeek-Windows-x64.exe` | Save the EXE where you’ll keep it. |
 | Windows ARM64 (preview) | `PawPeek-Windows-arm64.exe` | Save the EXE where you’ll keep it. |
 
-1. Open PawPeek, check the detected Codex app, and click **Install in Codex**.
-2. Wait for any active tasks to finish, then launch Codex through PawPeek.
-   - **macOS** — Allow the PawPeek login item if prompted. Click **Open Codex** or **Restart and connect**. Launching Codex from the Dock triggers one restart.
-   - **Windows** — Quit Codex completely. Click **Open Codex** or use the **Codex (PawPeek)** Start menu shortcut. Use that shortcut for future launches.
+1. Open PawPeek and check the apps you want to connect.
+2. Wait for any active tasks to finish before restarting an app.
+   - **macOS** — Click **Install**, allow the PawPeek login item if prompted, then open or restart the selected apps.
+   - **Windows** — Click **Install** for each selected app. Quit the original app completely and use its Start menu shortcut, such as **Codex (PawPeek)**, for future launches.
 3. Send a message in a local session to see your usage.
 
 PawPeek follows your system language by default. It supports English, Simplified Chinese, Traditional Chinese, Japanese, and Korean, with English as the fallback. On macOS and Windows, changing **Language** in PawPeek updates both the settings window and the usage bar.
 
-### Multiple apps and per-companion animation (source builds)
+### Multiple apps and per-companion animation
 
-The v0.0.15 downloads support Codex only. With a build from the current source, one copy of PawPeek can connect to Codex, [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), and Antigravity (AGY) at the same time. Only Codex is checked on first use. Check any other apps you want in the settings window. Switching the usage preview leaves connections intact. Unchecking an app keeps it running.
+One copy of PawPeek can connect to Codex, [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), and Antigravity (AGY) at the same time. Only Codex is checked on first use. Check any other apps you want in the settings window. Switching the usage preview leaves connections intact. Unchecking an app keeps it running.
 
 - **macOS** — All selected apps share one PawPeek login item. If an app is already running when you first connect it, restart just that app or let PawPeek connect the next time you launch it. If you use the AGY monitor plugin, launch Antigravity (Monitor) or Antigravity (Debug). PawPeek can share the existing local connection without restarting AGY.
 - **Windows** — Install a separate Start menu shortcut for each selected app. Launch each app from its shortcut. Other apps can keep running.
@@ -44,11 +44,11 @@ Under **Companions**, turn on **Live2D** and choose which of the 12 designs to a
 
 ## Make it yours
 
-**Used** shows total tokens used in this session. **Ctx** shows how much of the context window is in use. **Turns** includes ongoing and interrupted turns. **Compacts** counts context compactions in this session. Hover over a metric to see its trend, or choose **Charts → On click** to open charts with a click.
+**Used** shows total tokens used in this session. **Ctx** shows how much of the context window is in use. In Codex, **Turns** includes ongoing and interrupted turns. **Compacts** counts context compactions in this session. Hover over a metric to see its trend, or choose **Charts → On click** to open charts with a click.
 
-- Open **Fields** to choose from ten metrics and drag them into order. Click **Style…** to change labels, icons, and colors. Narrow windows hide some metrics.
+- Open **Fields** to choose from up to ten metrics and drag them into order. Click **Style…** to change labels, icons, and colors. Narrow windows hide some metrics.
 - Open **Companions** to change groups, size, or expressions. To match the preview, choose **All** (11 companions) and set the size to 125%. Turn off **Usage bar** to keep just the companions.
-- With **Live2D** on, each companion responds to clicks, flashes a question mark or exclamation point while Codex thinks, and dozes off when idle. Both Doubao styles are animated, including Doujie with her red scarf and Seed.
+- With **Live2D** on, each companion responds to clicks, flashes a question mark or exclamation point while the model thinks, and dozes off when idle. Both Doubao styles are animated, including Doujie with her red scarf and Seed.
 
 <p>
   <img src="assets/settings.png" width="53%" alt="PawPeek on macOS with all companions and eight metrics enabled">
@@ -61,7 +61,7 @@ PawPeek uses a private debugging pipe by default and leaves app files unchanged.
 
 PawPeek checks GitHub for updates without sending conversations, keys, or usage data. Click **Check for updates** to check manually. Wait for tasks to finish before restarting.
 
-To remove the integration, click **Uninstall** on macOS or **Remove from Codex** on Windows. Your Codex sessions stay intact. On Windows, do this before moving the EXE.
+To remove the integration, click **Uninstall**. Your apps and sessions stay intact. On Windows, do this before moving the EXE.
 
 <details>
 <summary>Build and release</summary>

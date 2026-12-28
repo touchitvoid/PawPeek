@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md)
 
-PawPeek 在 Codex 桌面版的输入框上方加了一排 AI 娘和一条用量栏。回复有多快、这次对话用了多少 token、上下文还剩多少空间，打字时就能看到。也可以关掉数据栏，让 AI 娘直接趴在输入框上。
+PawPeek 在 Codex、DeepSeek Harness 和 Antigravity 桌面版的输入框上方加了一排 AI 娘和一条用量栏。回复有多快、这次对话用了多少 token、上下文还剩多少空间，打字时就能看到。也可以关掉数据栏，让 AI 娘直接趴在输入框上。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/preview-dark.png">
@@ -11,7 +11,7 @@ PawPeek 在 Codex 桌面版的输入框上方加了一排 AI 娘和一条用量�
 
 ## 下载安装
 
-先安装支持本地会话的 Codex 桌面客户端，再从 [GitHub Releases](https://github.com/touchitvoid/PawPeek/releases) 下载 PawPeek。
+先安装要接入的桌面客户端，再从 [GitHub Releases](https://github.com/touchitvoid/PawPeek/releases) 下载 PawPeek。
 
 | 系统 | 下载文件 | 安装方式 |
 | --- | --- | --- |
@@ -19,17 +19,17 @@ PawPeek 在 Codex 桌面版的输入框上方加了一排 AI 娘和一条用量�
 | Windows x64（预览版） | `PawPeek-Windows-x64.exe` | 将 EXE 保存到固定目录 |
 | Windows ARM64（预览版） | `PawPeek-Windows-arm64.exe` | 将 EXE 保存到固定目录 |
 
-1. 打开 PawPeek，确认检测到的客户端，点击 **安装到 Codex**。
-2. 通过 PawPeek 启动 Codex。如果有任务正在运行，请先等它完成。
-   - **macOS** 按提示允许 PawPeek 登录项，点击「打开 Codex」或「重启并接入 Codex」。以后从 Dock 启动时，客户端会自动重开一次。
-   - **Windows** 完全退出原客户端，点击「打开 Codex」或使用开始菜单里的 **Codex (PawPeek)**。以后也用这个快捷方式启动。
+1. 打开 PawPeek，勾选要接入的客户端。
+2. 等正在运行的任务结束后再重启客户端。
+   - **macOS** 点击「安装」，按提示允许 PawPeek 登录项，再打开或重启所选客户端。
+   - **Windows** 为每个所选客户端点击「安装」。完全退出原客户端，以后从开始菜单中对应的快捷方式启动，例如 **Codex (PawPeek)**。
 3. 打开一个本地会话，发送消息后就能看到用量。
 
 PawPeek 默认跟随系统语言，支持简体中文、繁体中文、英语、日语和韩语。系统使用其他语言时，界面显示英语。在 macOS 和 Windows 上，修改 **语言** 选项会同步切换管理窗口和用量栏的语言。
 
-### 多客户端接入与角色动画（源码构建）
+### 多客户端接入与角色动画
 
-v0.0.15 安装包仅支持 Codex。从当前源码构建后，一个 PawPeek 就能同时接入 Codex、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）和 Antigravity（AGY）。首次使用默认只勾选 Codex，在管理窗口可再勾选其他客户端。切换用量预览不影响连接，取消勾选也不会关闭客户端。
+一个 PawPeek 就能同时接入 Codex、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）和 Antigravity（AGY）。首次使用默认只勾选 Codex，在管理窗口可再勾选其他客户端。切换用量预览不影响连接，取消勾选也不会关闭客户端。
 
 - **macOS** 所选客户端共用一个 PawPeek 登录项。如果某个客户端已在运行，首次接入时只需重启该客户端，也可以等下次启动时自动接入。使用 AGY 的监控插件时，请从 Antigravity (Monitor) 或 Antigravity (Debug) 启动。PawPeek 会复用该进程已有的本机连接，无需重启 AGY。
 - **Windows** 分别为所选客户端安装开始菜单快捷方式。用对应的快捷方式启动即可，其他客户端可以继续运行。
@@ -44,7 +44,7 @@ AGY 的 TPS 和首字延迟分别取当前会话最近一次有效读数。TPS �
 
 ## 看用量，选 AI 娘
 
-「已用」是当前会话累计的 token 数，「上下文」显示当前用量和占用率。「轮次」统计已开始的对话轮数，包含进行中和已中断的轮次。「压缩」显示当前会话的上下文压缩次数。鼠标移到任一指标上就能看趋势，也可以在「数据弹窗」里改为「点击显示」。
+「已用」是当前会话累计的 token 数，「上下文」显示当前用量和占用率。Codex 的「轮次」统计已开始的对话轮数，包含进行中和已中断的轮次。「压缩」显示当前会话的上下文压缩次数。鼠标移到任一指标上就能看趋势，也可以在「数据弹窗」里改为「点击显示」。
 
 - 在 **显示字段** 里勾选指标、拖动排序，点击「样式」修改标签、图标和颜色。窗口变窄时，部分指标会自动收起。
 - 在 **AI 娘选择** 里切换分组、大小和表情。想和上图一样，选「全员」（11 人），将大小调到 125%。关闭「显示数据栏」就只留下 AI 娘。
@@ -61,7 +61,7 @@ PawPeek 默认通过私有调试管道访问所选客户端的会话页面，不
 
 PawPeek 定期向 GitHub 检查更新，不会向更新服务发送对话、密钥或用量。也可点击「检查更新」。请等任务结束后再重启更新。
 
-在 PawPeek 里点击「卸载」（Windows 为「从 Codex 卸载」）即可移除接入，Codex 和会话记录会保留。Windows 上移动 EXE 前请先卸载接入。
+在 PawPeek 里点击「卸载」即可移除接入，客户端和会话记录会保留。Windows 上移动 EXE 前请先卸载接入。
 
 <details>
 <summary>从源码构建与发布</summary>
