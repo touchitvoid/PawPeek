@@ -55,7 +55,7 @@ function pulseThinking(host, thread) {
     return false;
 }
 
-function attachPulse(render, desktop = null) {
+function attachPulse(render, desktop = null, hub = false) {
     const host = document.createElement("div");
     host.setAttribute("data-paw-peek", "");
     host.style.cssText = "display:block;position:static;flex:none;grid-column:1/-1;box-sizing:border-box;width:100%;min-width:0;pointer-events:none!important";
@@ -161,7 +161,7 @@ function attachPulse(render, desktop = null) {
                 cast = null;
             }
             if (liveMask) cast ??= liveCompanions(shadow, variant, liveMask);
-            render(shadow, data, variant, pending.fields, pending.styles, cast, desktop?.keepEmpty);
+            render(shadow, data, variant, pending.fields, pending.styles, cast, hub);
             if (!artOnly) {
                 details ??= pulseDetails(shadow);
                 details.update(pending.data, pending.version, pending.trigger);
@@ -296,7 +296,7 @@ function installPulse(kind = "codex") {
     const desktop = kind === "deepseek" ? deepSeekHarness() : kind === "antigravity" ? antigravity() : null;
     if (window !== window.top || (desktop ? !desktop.accepts() : kind !== "codex" || !location.href.startsWith("app://-/"))) return false;
     globalThis.pawPeek?.dispose();
-    const view = attachPulse(renderPulse, desktop);
+    const view = attachPulse(renderPulse, desktop, kind === "antigravity");
     let expiry;
     globalThis.pawPeek = {
         refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language, live2D, liveDisabledMask = 0) {
@@ -309,6 +309,8 @@ function installPulse(kind = "codex") {
                 // Other clients expose different subsets. Never carry a previous session's metrics into a new composer.
                 const native = current && fields?.length ? desktop.usage() : null;
                 data = {...(current && expected === current ? data : null)};
+                // The shared latency field and its history show the model's time to first token in AGY.
+                if (kind === "antigravity") data.firstReplyMs = data.firstTokenMs;
                 if (kind === "antigravity" && native?.turns != null && data.turns != null && data.turns !== native.turns) {
                     delete data.output;
                     delete data.context;

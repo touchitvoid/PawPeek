@@ -52,9 +52,8 @@ enum MeterField: String, CaseIterable, Encodable {
 extension DesktopClient {
     func supports(_ field: MeterField) -> Bool {
         switch self {
-        case .codex: return true
+        case .codex, .antigravity: return true
         case .deepseek: return [.cache, .sessionTokens, .contextTokens, .context, .input, .turns].contains(field)
-        case .antigravity: return [.cache, .sessionTokens, .contextTokens, .context, .input, .output, .turns, .compactions].contains(field)
         }
     }
 }

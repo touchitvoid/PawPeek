@@ -34,7 +34,9 @@ The v0.0.15 downloads support Codex only. With a build from the current source, 
 - **macOS** — All selected apps share one PawPeek login item. If an app is already running when you first connect it, restart just that app or let PawPeek connect the next time you launch it. If you use the AGY monitor plugin, launch Antigravity (Monitor) or Antigravity (Debug). PawPeek can share the existing local connection without restarting AGY.
 - **Windows** — Install a separate Start menu shortcut for each selected app. Launch each app from its shortcut. Other apps can keep running.
 
-DeepSeek Harness can show total tokens, recent input, context usage, cache hit rate and turns. It hides unavailable metrics. Antigravity uses the page’s context percentage and turn count when available. If [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) has cached the session locally, PawPeek can also show total tokens, recent input, output for the current turn, cache hit rate, estimated context tokens and compaction count. Missing readings appear as “—”.
+DeepSeek Harness can show total tokens, recent input, context usage, cache hit rate and turns. It hides unavailable metrics. Antigravity uses the page’s context percentage and turn count when available. If [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) has cached the session locally, PawPeek can also show TPS, time to first token, cache hit rate, total tokens, recent input, output for the current turn, estimated context tokens and compaction count.
+
+For AGY, PawPeek uses the latest valid reading for each metric in the current session. TPS divides a single model request’s output tokens, including reasoning, by its duration. Latency measures time to the model’s first token. The cache hit rate uses the last request with input. Zero hits show as 0%. Missing readings appear as “—”.
 
 Under **Companions**, turn on **Live2D** and choose which of the 12 designs to animate. Doujie and Seed have separate checkboxes. Unchecked designs use the original still artwork. Turning off Live2D preserves your choices. You can set the drooling expression separately.
 

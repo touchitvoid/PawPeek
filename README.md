@@ -34,7 +34,9 @@ v0.0.15 安装包仅支持 Codex。从当前源码构建后，一个 PawPeek 就
 - **macOS** 所选客户端共用一个 PawPeek 登录项。如果某个客户端已在运行，首次接入时只需重启该客户端，也可以等下次启动时自动接入。使用 AGY 的监控插件时，请从 Antigravity (Monitor) 或 Antigravity (Debug) 启动。PawPeek 会复用该进程已有的本机连接，无需重启 AGY。
 - **Windows** 分别为所选客户端安装开始菜单快捷方式。用对应的快捷方式启动即可，其他客户端可以继续运行。
 
-DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中率和轮次，缺少的指标会自动隐藏。Antigravity 优先显示页面提供的上下文占用率和轮次。如果本机已有 [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 的会话记录，还可显示累计用量、最近输入、本轮输出、缓存命中率、估算的上下文用量和压缩次数。暂无读数的字段显示「—」。
+DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中率和轮次，缺少的指标会自动隐藏。Antigravity 优先显示页面提供的上下文占用率和轮次。如果本机已有 [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 的会话记录，还可显示 TPS、首字延迟、缓存命中率、累计用量、最近输入、本轮输出、估算的上下文用量和压缩次数。
+
+AGY 的 TPS 和首字延迟分别取当前会话最近一次有效读数。TPS 为单次模型请求的输出 token 数（含推理）除以请求耗时，首字延迟为模型返回首个 token 的用时。缓存命中率按最近一次有输入的请求计算，零命中显示 0%，暂无读数显示「—」。
 
 在 **AI 娘选择** 中打开 **Live2D**，就能分别勾选 12 种形象的动画，豆姐和 Seed 娘可独立设置。未勾选的形象显示静态原画。关闭 Live2D 总开关会保留勾选记录。「流口水」表情单独设置。
 

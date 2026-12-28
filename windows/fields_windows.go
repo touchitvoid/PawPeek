@@ -73,18 +73,11 @@ type barSnapshot struct {
 }
 
 func (app desktopApp) supports(key string) bool {
-	switch app.kind {
-	case "antigravity":
-		if key == "output" || key == "compactions" {
-			return true
-		}
-		fallthrough
-	case "deepseek":
-		return key == "cache" || key == "sessionTokens" || key == "contextTokens" ||
-			key == "context" || key == "input" || key == "turns"
-	default:
+	if app.kind != "deepseek" {
 		return true
 	}
+	return key == "cache" || key == "sessionTokens" || key == "contextTokens" ||
+		key == "context" || key == "input" || key == "turns"
 }
 
 func (bar *dataBar) snapshot(app desktopApp) *barSnapshot {

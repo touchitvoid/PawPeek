@@ -110,7 +110,7 @@ function companionStrip(doc, group, mask, cast) {
   return image;
 }
 
-function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, cast = null, keepEmpty = false) {
+function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, cast = null, hub = false) {
   const doc = shadowRoot.ownerDocument;
   const language = shadowRoot.host.lang || 'zh-Hans';
   const tr = pulseTranslator(language);
@@ -335,13 +335,19 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       if (span.classList.contains('caption')) span.dataset.original = text;
       parent.append(span);
     }
-    const speed = unit('speed', '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。', 'tps');
+    const speed = unit('speed', hub ? '最近一次有效模型请求的输出量（含推理）除以该次请求耗时。' :
+      '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。', 'tps');
     label(speed, '', 'value tps');
     label(speed, 'TPS', 'caption rate');
-    const first = unit('first', '', 'firstReplyMs');
+    const first = unit('first', hub ? '模型首个 token 的延迟，取最近一次有效记录。' : '', 'firstReplyMs');
     label(first, '首字');
     label(first, '', 'value firstTime');
-    const cache = unit('cache', '最近一次请求的缓存命中率', 'cache');
+    const cache = unit('cache', hub ? '按最近一次有输入的请求计算缓存命中率。' : '最近一次请求的缓存命中率', 'cache');
+    if (hub) {
+      speed.dataset.scope = '最近有效请求 · 含推理';
+      first.dataset.scope = '最近有效请求 · 首个 token';
+      cache.dataset.scope = '最近一次有输入的请求';
+    }
     label(cache, '缓存');
     label(cache, '', 'value hit');
     const total = unit('session', '当前会话累计输入与输出，含缓存', 'sessionTokens');
@@ -391,7 +397,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     } else {
       bar.prepend(...selected);
     }
-    bar.classList.toggle('custom', order !== pulseFields.join(' '));
+    bar.classList.toggle('custom', hub || order !== pulseFields.join(' '));
     bar.style.setProperty('--fields-width', selected.length * 90 + 'px');
     bar.hidden = !selected.length;
   }
@@ -406,15 +412,17 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     }
   }
   const {tps, firstReplyMs, firstTokenMs, cache, sessionTokens, context, contextTokens, input, output} = data;
-  const firstGroup = bar.querySelector('.first');
-  const firstHint = tr('本轮开始到首条可见回复开始的耗时，首段消息完成后更新。') +
-    (valid(firstTokenMs) ? tr('模型首个 token 用时 {time}。', {time: latency(firstTokenMs)}) : '');
-  if (firstGroup.ariaDescription !== firstHint) firstGroup.ariaDescription = firstHint;
+  if (!hub) {
+    const firstGroup = bar.querySelector('.first');
+    const firstHint = tr('本轮开始到首条可见回复开始的耗时，首段消息完成后更新。') +
+      (valid(firstTokenMs) ? tr('模型首个 token 用时 {time}。', {time: latency(firstTokenMs)}) : '');
+    if (firstGroup.ariaDescription !== firstHint) firstGroup.ariaDescription = firstHint;
+  }
   const remaining = data.window > 0 && valid(contextTokens) ? Math.max(0, data.window - contextTokens) : null;
   const hint = remaining == null ? tr('上下文已用量与占用率') : tr('上下文剩余约 {n} tokens', {n: remaining.toLocaleString('en-US')});
   const tones = {};
   // In narrow Hub panes an empty cache reading must not displace a live page reading.
-  const priority = keepEmpty ? [...fields].sort((a, b) => valid(data[b]) - valid(data[a])) : fields;
+  const priority = hub ? [...fields].sort((a, b) => valid(data[b]) - valid(data[a])) : fields;
   let expanded = false;
   for (const button of bar.querySelectorAll('[data-metric]')) {
     const key = button.dataset.metric;
@@ -600,7 +608,8 @@ function pulseDetails(root) {
       upgrade.textContent = tr(upgrade.disabled ? '处理中…' : '立即升级');
     } else {
       const key = active.dataset.metric;
-      const [name, scope, suffix] = pulseMetrics[key];
+      const [name, defaultScope, suffix] = pulseMetrics[key];
+      const scope = active.dataset.scope ?? defaultScope;
       const source = active.querySelector('.compact, .value:not(.full)');
       const text = source.textContent;
       const size = text.match(/(?:ms|s|%)$/)?.[0] ?? '';
