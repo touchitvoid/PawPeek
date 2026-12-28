@@ -7,8 +7,21 @@ final class DeepSeekHarnessUsage {
     // Decode only numeric projections. Other rows can contain conversation previews.
     private struct Checkpoint: Decodable {
         struct Record: Decodable {
-            struct Identity: Decodable { let formatVersion: Int }
-            let identity: Identity
+            struct IdentityField: Decodable {
+                let number: Int?
+                let present: Bool
+
+                init(from decoder: Decoder) throws {
+                    let value = try decoder.singleValueContainer()
+                    present = !value.decodeNil()
+                    // Check the legacy key set without decoding the workspace path.
+                    switch decoder.codingPath.last?.stringValue {
+                    case "formatVersion", "createdAt": number = try value.decode(Int.self)
+                    default: number = nil
+                    }
+                }
+            }
+            let identity: [String: IdentityField]
             let rows: Rows
         }
         let version: Int
@@ -38,10 +51,13 @@ final class DeepSeekHarnessUsage {
                 return projected <= limit ? projected : nil
             }
         }
-        struct Boundary: Decodable { let lastTurn: Int }
+        struct Stats: Decodable {
+            let turns, ttftSteps, decodeTokens: Int?
+            let ttftMs, decodeMs: Double?
+        }
         let tokenUsage: Row<Tokens>
         let contextPressure: Row<Pressure>?
-        let turnBoundary: Row<Boundary>?
+        let sessionStats: Row<Stats>?
     }
 
     private struct Buckets: Decodable {
@@ -94,26 +110,55 @@ final class DeepSeekHarnessUsage {
 
     private func metrics(_ data: Data) -> [String: Double]? {
         guard let snapshot = try? JSONDecoder().decode(Checkpoint.self, from: data),
-              snapshot.version == 7, snapshot.record.identity.formatVersion == 4 else { return nil }
+              snapshot.version == 7 else { return nil }
+        let identity = snapshot.record.identity
         let rows = snapshot.record.rows
         let usage = rows.tokenUsage, totals = usage.val.totals
-        guard (2...3).contains(usage.ver), (0...Self.limit).contains(usage.seq),
+        guard (0...Self.limit).contains(usage.seq),
               let total = totals.total(within: totals) else { return nil }
+        if let format = identity["formatVersion"]?.number {
+            guard (2...4).contains(format), (2...3).contains(usage.ver) else { return nil }
+        } else {
+            // DSH copies v3 single-file records into v7 documents without updating their rows.
+            guard identity.count == 2, identity["cwd"]?.present == true,
+                  let created = identity["createdAt"]?.number, (0...Self.limit).contains(created),
+                  usage.ver == 1, total > 0, usage.val.last != nil,
+                  let stats = rows.sessionStats, stats.ver == 1, stats.seq == usage.seq,
+                  stats.val.turns != nil, stats.val.ttftSteps != nil, stats.val.ttftMs != nil,
+                  stats.val.decodeTokens != nil, stats.val.decodeMs != nil,
+                  let pressure = rows.contextPressure, pressure.ver == 4, pressure.seq == usage.seq,
+                  pressure.val.used != nil else { return nil }
+        }
         var values: [String: Double] = [:]
-        if total > 0 { values["sessionTokens"] = Double(total) }
-        if let turn = rows.turnBoundary, turn.ver == 2, turn.seq == usage.seq,
-           (0...min(Self.limit, usage.seq + 1)).contains(turn.val.lastTurn) {
-            values["turns"] = Double(turn.val.lastTurn)
+        if total > 0 {
+            values["sessionTokens"] = Double(total)
+            values["output"] = Double(totals.outputTokens)
+        }
+        // DSH's usage pill counts all billed prompt buckets, including cache writes.
+        let billedInput = total - totals.outputTokens
+        if billedInput > 0 { values["cache"] = Double(totals.cacheReadTokens) / Double(billedInput) }
+        if let row = rows.sessionStats, row.ver == 1, row.seq == usage.seq {
+            let stats = row.val
+            if let turns = stats.turns, (0...min(Self.limit, usage.seq + 1)).contains(turns) {
+                values["turns"] = Double(turns)
+            }
+            // Decode timing and first-token timing cover different sets of steps.
+            if let ms = stats.decodeMs, ms > 0, ms <= Double(Self.limit),
+               let tokens = stats.decodeTokens, (0...Self.limit).contains(tokens) {
+                let rate = Double(tokens) * 1_000 / ms
+                if rate.isFinite { values["tps"] = rate }
+            }
+            if let steps = stats.ttftSteps, (1...Self.limit).contains(steps),
+               let ms = stats.ttftMs, (0...Double(Self.limit)).contains(ms) {
+                values["firstTokenMs"] = (ms / Double(steps)).rounded()
+            }
         }
         // The last sample is one request, potentially only part of a turn.
         if let last = usage.val.last?.buckets {
             guard let count = last.total(within: totals) else { return nil }
-            let input = count - last.outputTokens
-            values["input"] = Double(input)
-            // Harness also stores zero when the provider omits cache counts.
-            if last.cacheReadTokens > 0 { values["cache"] = Double(last.cacheReadTokens) / Double(input) }
+            values["input"] = Double(count - last.outputTokens)
         }
-        if let pressure = rows.contextPressure, (5...6).contains(pressure.ver),
+        if let pressure = rows.contextPressure, (4...6).contains(pressure.ver),
            pressure.seq == usage.seq, let used = pressure.val.used {
             values["contextTokens"] = Double(used)
             if let window = pressure.val.contextWindow, (1...Self.limit).contains(window) {

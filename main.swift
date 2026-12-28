@@ -53,7 +53,7 @@ extension DesktopClient {
     func supports(_ field: MeterField) -> Bool {
         switch self {
         case .codex, .antigravity: return true
-        case .deepseek: return [.cache, .sessionTokens, .contextTokens, .context, .input, .turns].contains(field)
+        case .deepseek: return field != .compactions
         }
     }
 }

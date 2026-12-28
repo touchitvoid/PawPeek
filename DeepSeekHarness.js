@@ -36,14 +36,30 @@ function deepSeekHarness() {
             return active('[data-variant="think"][data-state="running"]') ? "think" : "work";
         },
         usage() {
-            // The native context ring remains available while a checkpoint is pending.
             const dock = composerRow()?.nextElementSibling;
             if (!dock?.matches("[data-composer-dock]")) return null;
+            const data = {};
+            // DSH can hide the context ring while running. Both detailed and compact pills
+            // still carry readings before the session checkpoint has reached disk.
+            const pill = key => {
+                const node = dock.querySelector('[data-composer-stat="' + key + '"]');
+                if (!node || !pulseVisible(node)) return "";
+                return (node.querySelector("button[aria-label]")?.getAttribute("aria-label") ?? node.textContent).trim();
+            };
+            const activity = pill("activity");
+            const turns = activity.match(/^(\d+)\s*(?:轮|turns?)\s*\d+\s*(?:步|steps?)(?:\s*·|$)/);
+            if (turns && Number.isSafeInteger(Number(turns[1]))) data.turns = Number(turns[1]);
+            const rate = activity.match(/(?:^|·)\s*(\d+(?:\.\d+)?)\s*tok\/s$/);
+            if (rate && Number(rate[1]) <= Number.MAX_SAFE_INTEGER) data.tps = Number(rate[1]);
+            const cache = pill("usage").match(/(?:^|·)\s*(?:缓存命中|Cache hit)\s*(\d{1,3}(?:\.\d+)?)%$/);
+            if (cache && Number(cache[1]) <= 100) data.cache = Number(cache[1]) / 100;
             const meter = dock.querySelector('button[aria-haspopup="dialog"]:is([aria-label^="上下文已用 "],[aria-label$="% of context used"])');
-            if (!meter || !pulseVisible(meter)) return null;
-            const label = meter.getAttribute("aria-label").match(/^(?:上下文已用 (\d{1,3})%|(\d{1,3})% of context used)$/);
-            const percent = Number(label?.[1] ?? label?.[2]);
-            return percent <= 100 ? {context: percent / 100} : null;
+            if (meter && pulseVisible(meter)) {
+                const label = meter.getAttribute("aria-label").match(/^(?:上下文已用 (\d{1,3})%|(\d{1,3})% of context used)$/);
+                const percent = Number(label?.[1] ?? label?.[2]);
+                if (percent <= 100) data.context = percent / 100;
+            }
+            return Object.keys(data).length ? data : null;
         }
     };
 }

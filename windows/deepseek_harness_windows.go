@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,51 +112,88 @@ func deepSeekMetrics(data []byte) map[string]float64 {
 	var snapshot struct {
 		Version int
 		Record  struct {
-			Identity struct{ FormatVersion int }
+			Identity map[string]json.RawMessage
 			Rows     struct {
 				TokenUsage deepSeekRow[struct {
 					Totals deepSeekBuckets
 					Last   *struct{ Buckets deepSeekBuckets }
 				}]
 				ContextPressure deepSeekRow[deepSeekPressure]
-				TurnBoundary    deepSeekRow[struct{ LastTurn *int64 }]
+				SessionStats    deepSeekRow[struct {
+					Turns, TTFTSteps, DecodeTokens *int64
+					TTFTMs, DecodeMs               *float64
+				}]
 			}
 		}
 	}
-	if json.Unmarshal(data, &snapshot) != nil || snapshot.Version != 7 || snapshot.Record.Identity.FormatVersion != 4 {
+	if json.Unmarshal(data, &snapshot) != nil || snapshot.Version != 7 {
 		return nil
 	}
+	identity := snapshot.Record.Identity
 	rows := snapshot.Record.Rows
 	usage := rows.TokenUsage
-	total, ok := usage.Val.Totals.total(usage.Val.Totals)
-	if !ok || usage.Ver < 2 || usage.Ver > 3 || usage.Seq == nil || *usage.Seq < 0 || *usage.Seq > deepSeekLimit {
+	totals := usage.Val.Totals
+	total, ok := totals.total(totals)
+	if !ok || usage.Seq == nil || *usage.Seq < 0 || *usage.Seq > deepSeekLimit {
 		return nil
+	}
+	if raw, exists := identity["formatVersion"]; exists {
+		var format int
+		if json.Unmarshal(raw, &format) != nil || format < 2 || format > 4 || usage.Ver < 2 || usage.Ver > 3 {
+			return nil
+		}
+	} else {
+		// DSH copies v3 single-file records into v7 documents without updating their rows.
+		var created *int64
+		stats, pressure := rows.SessionStats, rows.ContextPressure
+		_, hasPressure := pressure.Val.used()
+		if cwd := identity["cwd"]; len(identity) != 2 || len(cwd) == 0 || cwd[0] != '"' ||
+			json.Unmarshal(identity["createdAt"], &created) != nil || created == nil || *created < 0 || *created > deepSeekLimit ||
+			usage.Ver != 1 || total == 0 || usage.Val.Last == nil ||
+			stats.Ver != 1 || stats.Seq == nil || *stats.Seq != *usage.Seq ||
+			stats.Val.Turns == nil || stats.Val.TTFTSteps == nil || stats.Val.TTFTMs == nil ||
+			stats.Val.DecodeTokens == nil || stats.Val.DecodeMs == nil ||
+			pressure.Ver != 4 || pressure.Seq == nil || *pressure.Seq != *usage.Seq || !hasPressure {
+			return nil
+		}
 	}
 	values := map[string]float64{}
 	if total > 0 {
 		values["sessionTokens"] = float64(total)
+		values["output"] = float64(*totals.OutputTokens)
 	}
-	turn := rows.TurnBoundary
-	if n := turn.Val.LastTurn; turn.Ver == 2 && turn.Seq != nil && *turn.Seq == *usage.Seq &&
-		n != nil && *n >= 0 && *n <= min(deepSeekLimit, *usage.Seq+1) {
-		values["turns"] = float64(*n)
+	// DSH's usage pill counts all billed prompt buckets, including cache writes.
+	if billedInput := total - *totals.OutputTokens; billedInput > 0 {
+		values["cache"] = float64(*totals.CacheReadTokens) / float64(billedInput)
+	}
+	if row := rows.SessionStats; row.Ver == 1 && row.Seq != nil && *row.Seq == *usage.Seq {
+		stats := row.Val
+		if turns := stats.Turns; turns != nil && *turns >= 0 && *turns <= min(deepSeekLimit, *usage.Seq+1) {
+			values["turns"] = float64(*turns)
+		}
+		// Decode timing and first-token timing cover different sets of steps.
+		if ms, tokens := stats.DecodeMs, stats.DecodeTokens; ms != nil && *ms > 0 && *ms <= deepSeekLimit &&
+			tokens != nil && *tokens >= 0 && *tokens <= deepSeekLimit {
+			if rate := float64(*tokens) * 1000 / *ms; !math.IsInf(rate, 0) {
+				values["tps"] = rate
+			}
+		}
+		if steps, ms := stats.TTFTSteps, stats.TTFTMs; steps != nil && *steps > 0 && *steps <= deepSeekLimit &&
+			ms != nil && *ms >= 0 && *ms <= deepSeekLimit {
+			values["firstTokenMs"] = math.Round(*ms / float64(*steps))
+		}
 	}
 	// The last sample is one request, potentially only part of a turn.
 	if usage.Val.Last != nil {
 		last := usage.Val.Last.Buckets
-		count, ok := last.total(usage.Val.Totals)
+		count, ok := last.total(totals)
 		if !ok {
 			return nil
 		}
-		input := count - *last.OutputTokens
-		values["input"] = float64(input)
-		// Harness also stores zero when the provider omits cache counts.
-		if *last.CacheReadTokens > 0 {
-			values["cache"] = float64(*last.CacheReadTokens) / float64(input)
-		}
+		values["input"] = float64(count - *last.OutputTokens)
 	}
 	pressure := rows.ContextPressure
-	if used, ok := pressure.Val.used(); ok && pressure.Ver >= 5 && pressure.Ver <= 6 && pressure.Seq != nil && *pressure.Seq == *usage.Seq {
+	if used, ok := pressure.Val.used(); ok && pressure.Ver >= 4 && pressure.Ver <= 6 && pressure.Seq != nil && *pressure.Seq == *usage.Seq {
 		values["contextTokens"] = float64(used)
 		if window := pressure.Val.ContextWindow; window != nil && *window > 0 && *window <= deepSeekLimit {
 			values["window"] = float64(*window)

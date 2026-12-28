@@ -110,8 +110,10 @@ function companionStrip(doc, group, mask, cast) {
   return image;
 }
 
-function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, cast = null, hub = false) {
+function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, cast = null, kind = 'codex') {
   const doc = shadowRoot.ownerDocument;
+  const hub = kind === 'antigravity';
+  const harness = kind === 'deepseek';
   const language = shadowRoot.host.lang || 'zh-Hans';
   const tr = pulseTranslator(language);
   const valid = n => Number.isFinite(n) && n >= 0;
@@ -335,18 +337,30 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       if (span.classList.contains('caption')) span.dataset.original = text;
       parent.append(span);
     }
-    const speed = unit('speed', hub ? '最近一次有效模型请求的输出量（含推理）除以该次请求耗时。' :
-      '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。', 'tps');
+    const speed = unit('speed', '', 'tps');
     label(speed, '', 'value tps');
     label(speed, 'TPS', 'caption rate');
-    const first = unit('first', hub ? '模型首个 token 的延迟，取最近一次有效记录。' : '', 'firstReplyMs');
+    const first = unit('first', '', 'firstReplyMs');
     label(first, '首字');
     label(first, '', 'value firstTime');
-    const cache = unit('cache', hub ? '按最近一次有输入的请求计算缓存命中率。' : '最近一次请求的缓存命中率', 'cache');
-    if (hub) {
+    const cache = unit('cache', '', 'cache');
+    if (harness) {
+      speed.parentElement.dataset.hint = '当前会话中，有计时记录的输出 token 总数除以对应的解码总时长。';
+      first.parentElement.dataset.hint = '当前会话中，从模型步骤开始到首个 token 的平均用时。';
+      cache.parentElement.dataset.hint = '当前会话的缓存读取量占总输入量的比例，输入量含缓存读写。';
+      speed.dataset.scope = '会话平均解码速度';
+      first.dataset.scope = '会话平均首个 token 延迟';
+      cache.dataset.scope = '当前会话';
+    } else if (hub) {
+      speed.parentElement.dataset.hint = '最近一次有效模型请求的输出量（含推理）除以该次请求耗时。';
+      first.parentElement.dataset.hint = '模型首个 token 的延迟，取最近一次有效记录。';
+      cache.parentElement.dataset.hint = '按最近一次有输入的请求计算缓存命中率。';
       speed.dataset.scope = '最近有效请求 · 含推理';
       first.dataset.scope = '最近有效请求 · 首个 token';
       cache.dataset.scope = '最近一次有输入的请求';
+    } else {
+      speed.parentElement.dataset.hint = '本轮平均 TPS = 本轮输出（含推理）÷ 总耗时，含工具等待。随用量记录更新。';
+      cache.parentElement.dataset.hint = '最近一次请求的缓存命中率';
     }
     label(cache, '缓存');
     label(cache, '', 'value hit');
@@ -356,18 +370,21 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     label(total, '', 'value compact');
     label(total, 'tokens', 'suffix');
     const count = unit('context count', '', 'contextTokens');
+    if (harness) count.dataset.scope = '当前会话';
     label(count, '上下文', 'caption word');
     label(count, '', 'value contextCount');
     const ratio = unit('context', '', 'context');
     label(ratio, '上下文', 'caption word');
     label(ratio, '', 'value occupied');
     const incoming = unit('io', '最近输入', 'input');
-    const outgoing = unit('io', '本轮输出', 'output');
+    const outgoing = unit('io', harness ? '会话累计输出' : '本轮输出', 'output');
+    if (harness) outgoing.dataset.scope = '会话累计输出';
     label(incoming, '');
     label(incoming, '', 'value input');
     label(outgoing, '');
     label(outgoing, '', 'value output');
     const turns = unit('counter', '对话轮数', 'turns');
+    if (harness) turns.dataset.scope = '当前会话';
     label(turns, '轮次');
     label(turns, '', 'value turns');
     const compactions = unit('counter', '上下文压缩次数', 'compactions');
@@ -412,7 +429,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     }
   }
   const {tps, firstReplyMs, firstTokenMs, cache, sessionTokens, context, contextTokens, input, output} = data;
-  if (!hub) {
+  if (kind === 'codex') {
     const firstGroup = bar.querySelector('.first');
     const firstHint = tr('本轮开始到首条可见回复开始的耗时，首段消息完成后更新。') +
       (valid(firstTokenMs) ? tr('模型首个 token 用时 {time}。', {time: latency(firstTokenMs)}) : '');
