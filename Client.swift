@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 typealias Message = [String: Any]
 
@@ -57,13 +58,20 @@ enum DesktopClient: String, CaseIterable {
     }
 }
 
-// Only the parent and the client it starts have access to the two pipes.
 final class Client {
     let pid: pid_t
-    private let commands: FileHandle
-    private let replies: FileHandle
+    private let pipes: (commands: FileHandle, replies: FileHandle)?
+    private var monitor: NWConnection?
+    var ownsProcess: Bool { pipes != nil }
     private var buffer = Data()
     private var sequence = 0
+
+    init(antigravityMonitorPID: pid_t) {
+        pid = antigravityMonitorPID
+        pipes = nil
+    }
+
+    deinit { monitor?.cancel() }
 
     init(app: URL, arguments: [String] = []) throws {
         let input = Pipe(), output = Pipe()
@@ -94,8 +102,7 @@ final class Client {
             throw ClientError.launch
         }
         pid = child
-        commands = input.fileHandleForWriting
-        replies = output.fileHandleForReading
+        pipes = (input.fileHandleForWriting, output.fileHandleForReading)
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
     }
@@ -105,6 +112,19 @@ final class Client {
         var request: Message = ["id": sequence, "method": method, "params": params]
         request["sessionId"] = session
         var encoded = try JSONSerialization.data(withJSONObject: request)
+        guard let (commands, replies) = pipes else {
+            if monitor == nil {
+                guard method == "Target.getTargets" else { throw ClientError.disconnected }
+                monitor = try connectMonitor()
+            }
+            guard let monitor else { throw ClientError.disconnected }
+            do { return try exchange(encoded, on: monitor) }
+            catch ClientError.rejected { throw ClientError.rejected }
+            catch {
+                disconnectMonitor()
+                throw error
+            }
+        }
         encoded.append(0)
         try commands.write(contentsOf: encoded)
         let deadline = Date().addingTimeInterval(sequence == 1 ? 20 : 3)
@@ -112,10 +132,7 @@ final class Client {
             while let end = buffer.firstIndex(of: 0) {
                 let body = buffer[..<end]
                 buffer.removeSubrange(...end)
-                guard let message = try JSONSerialization.jsonObject(with: body) as? Message,
-                      message["id"] as? Int == sequence else { continue }
-                guard let result = message["result"] as? Message else { throw ClientError.rejected }
-                return result
+                if let result = try reply(body) { return result }
             }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { throw ClientError.timeout }
@@ -128,5 +145,84 @@ final class Client {
             guard !bytes.isEmpty else { throw ClientError.disconnected }
             buffer.append(bytes)
         }
+    }
+
+    private func reply(_ body: Data) throws -> Message? {
+        guard let message = try JSONSerialization.jsonObject(with: body) as? Message,
+              message["id"] as? Int == sequence else { return nil }
+        guard let result = message["result"] as? Message else { throw ClientError.rejected }
+        return result
+    }
+
+    func disconnectMonitor() {
+        monitor?.cancel()
+        monitor = nil
+    }
+
+    // Electron ignores a monitor launcher's port when a pipe is also supplied.
+    // Only reuse the current Antigravity process's existing loopback listener.
+    private func connectMonitor() throws -> NWConnection {
+        let file = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Antigravity/DevToolsActivePort")
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw ClientError.disconnected }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
+              (1...128).contains(info.st_size), let data = try handle.read(upToCount: 129),
+              data.count == info.st_size else { throw ClientError.disconnected }
+        let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+        let prefix = "/devtools/browser/"
+        guard lines.count == 2, let port = UInt16(lines[0]), port > 1023, lines[1].hasPrefix(prefix),
+              let id = UUID(uuidString: String(lines[1].dropFirst(prefix.count))),
+              lines[1] == prefix + id.uuidString.lowercased(),
+              let url = URL(string: "ws://127.0.0.1:\(port)\(lines[1])") else { throw ClientError.disconnected }
+
+        let check = Process(), output = Pipe()
+        check.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        check.arguments = ["-nP", "-a", "-p", String(pid), "-iTCP@127.0.0.1:\(port)", "-sTCP:LISTEN", "-Fn"]
+        check.standardOutput = output
+        check.standardError = FileHandle.nullDevice
+        try check.run()
+        let listener = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
+        check.waitUntilExit()
+        guard check.terminationStatus == 0, listener.first == "p\(pid)", listener.contains("n127.0.0.1:\(port)") else {
+            throw ClientError.disconnected
+        }
+        let options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = true
+        options.maximumMessageSize = 4 * 1024 * 1024
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        parameters.preferNoProxies = true
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        let socket = NWConnection(to: .url(url), using: parameters)
+        socket.start(queue: .global(qos: .utility))
+        return socket
+    }
+
+    private final class Frame: @unchecked Sendable {
+        let ready = DispatchSemaphore(value: 0)
+        var body: Data?
+    }
+
+    private func exchange(_ request: Data, on socket: NWConnection) throws -> Message {
+        let context = NWConnection.ContentContext(identifier: "command", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        socket.send(content: request, contentContext: context, isComplete: true, completion: .contentProcessed { error in
+            if error != nil { socket.cancel() }
+        })
+        let deadline = DispatchTime.now() + 3
+        while DispatchTime.now() < deadline {
+            let frame = Frame()
+            socket.receiveMessage { data, context, complete, error in
+                let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+                if complete, error == nil, metadata?.opcode == .text { frame.body = data }
+                frame.ready.signal()
+            }
+            guard frame.ready.wait(timeout: deadline) == .success else { throw ClientError.timeout }
+            guard let body = frame.body else { throw ClientError.disconnected }
+            if let result = try reply(body) { return result }
+        }
+        throw ClientError.timeout
     }
 }

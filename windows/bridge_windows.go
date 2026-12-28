@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	bundle "pawpeek"
 )
@@ -322,6 +323,44 @@ func (b *pipeBridge) detach(id string) {
 	}
 }
 
+func antigravityUsage(key string) *usageStats {
+	if !sessionUUID.MatchString(key) || !sqliteAvailable() {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	path, err := syscall.BytePtrFromString(filepath.Join(home, ".gemini", "antigravity", "sidecar_data", "usage-monitor", "panel", "data", "trajectory_store.sqlite"))
+	if err != nil {
+		return nil
+	}
+	const readOnly, row, transient = 1, 100, ^uintptr(0)
+	var db, stmt uintptr
+	rc, _, _ := sqlOpen.Call(uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&db)), readOnly, 0)
+	if db != 0 {
+		defer sqlClose.Call(db)
+	}
+	if rc != 0 || db == 0 {
+		return nil
+	}
+	query, _ := syscall.BytePtrFromString(bundle.AntigravityQuery)
+	rc, _, _ = sqlPrepare.Call(db, uintptr(unsafe.Pointer(query)), ^uintptr(0), uintptr(unsafe.Pointer(&stmt)), 0)
+	if rc != 0 || stmt == 0 {
+		return nil
+	}
+	defer sqlFinalize.Call(stmt)
+	value, _ := syscall.BytePtrFromString(key)
+	if rc, _, _ = sqlBind.Call(stmt, 1, uintptr(unsafe.Pointer(value)), ^uintptr(0), transient); rc != 0 {
+		return nil
+	}
+	var stats usageStats
+	if rc, _, _ = sqlStep.Call(stmt); rc != row || json.Unmarshal([]byte(columnText(stmt, 0)), &stats) != nil {
+		return nil
+	}
+	return &stats
+}
+
 func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool) {
 	if !page.installed {
 		if b.kind == "antigravity" {
@@ -348,6 +387,8 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 				data = page.reader.read(home, page.key)
 			case "deepseek":
 				data = page.harness.read(page.key)
+			case "antigravity":
+				data = antigravityUsage(page.key)
 			}
 		}
 		args, err := json.Marshal([]any{page.key, data, update,

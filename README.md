@@ -31,10 +31,10 @@ PawPeek 默认跟随系统语言，支持简体中文、繁体中文、英语、
 
 v0.0.15 安装包仅支持 Codex。从当前源码构建后，一个 PawPeek 就能同时接入 Codex、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）和 Antigravity（AGY）。首次使用默认只勾选 Codex，在管理窗口可再勾选其他客户端。切换用量预览不影响连接，取消勾选也不会关闭客户端。
 
-- **macOS** 所选客户端共用一个 PawPeek 登录项。如果某个客户端已在运行，首次接入时只需重启该客户端，也可以等下次启动时自动接入。
+- **macOS** 所选客户端共用一个 PawPeek 登录项。如果某个客户端已在运行，首次接入时只需重启该客户端，也可以等下次启动时自动接入。使用 AGY 的监控插件时，请从 Antigravity (Monitor) 或 Antigravity (Debug) 启动。PawPeek 会复用该进程已有的本机连接，无需重启 AGY。
 - **Windows** 分别为所选客户端安装开始菜单快捷方式。用对应的快捷方式启动即可，其他客户端可以继续运行。
 
-DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中率和轮次。Antigravity 使用页面提供的上下文占用率和轮次。缺少的指标会自动隐藏，没有可显示的数据时只保留 AI 娘。
+DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中率和轮次，缺少的指标会自动隐藏。Antigravity 优先显示页面提供的上下文占用率和轮次。如果本机已有 [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 的会话记录，还可显示累计用量、最近输入、本轮输出、缓存命中率、估算的上下文用量和压缩次数。暂无读数的字段显示「—」。
 
 在 **AI 娘选择** 中打开 **Live2D**，就能分别勾选 12 种形象的动画，豆姐和 Seed 娘可独立设置。未勾选的形象显示静态原画。关闭 Live2D 总开关会保留勾选记录。「流口水」表情单独设置。
 
@@ -53,7 +53,7 @@ DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中
 
 ## 隐私、更新和卸载
 
-PawPeek 通过私有调试管道访问选中客户端的会话页面，不改写客户端文件。Codex 从 `CODEX_HOME`（默认 `~/.codex`）读取本地会话索引和日志，DeepSeek Harness 从 `DSH_HOME`（默认 `~/.dsh`）读取当前会话的用量缓存，Antigravity 只读取页面指标。默认构建未经 Apple 公证或 Windows Authenticode 签名，请核对下载来源和 `SHA256SUMS`。
+PawPeek 默认通过私有调试管道访问所选客户端的会话页面，不改写客户端文件。macOS 上复用 AGY 监控连接时，只连接经进程核验的本机回环地址，不新增监听端口。Codex 从 `CODEX_HOME`（默认 `~/.codex`）读取本地会话索引和日志，DeepSeek Harness 从 `DSH_HOME`（默认 `~/.dsh`）读取当前会话的用量缓存。Antigravity 除页面指标外，还会从 `~/.gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite` 只读查询当前会话的数值，不查询账号或配额。默认构建未经 Apple 公证或 Windows Authenticode 签名，请核对下载来源和 `SHA256SUMS`。
 
 PawPeek 定期向 GitHub 检查更新，不会向更新服务发送对话、密钥或用量。也可点击「检查更新」。请等任务结束后再重启更新。
 

@@ -34,13 +34,14 @@ function antigravity() {
             const editor = row.querySelector('[data-lexical-editor="true"]');
             if (!editor || !pulseVisible(editor) || !row.querySelector("[data-agent-composer-root]")) continue;
             if (active) return null;
-            active = {row, view, id};
+            active = {row, view, id: id ?? "_new"};
         }
         return active;
     }
 
     return {
         accepts: () => route() !== null,
+        keepEmpty: true,
         attributes: ["data-pane-unfocused", "data-split-overlaid", "data-cascade-id", "data-turn-content", "data-turn-count", "aria-label"],
         composerRow: () => current()?.row ?? null,
         thread: () => current()?.id ?? "",
@@ -72,16 +73,17 @@ function antigravity() {
             const data = {};
             const indicator = active.row.querySelector('[data-agent-composer-root] [data-testid="context-usage-indicator"][aria-label]');
             if (indicator && pulseVisible(indicator)) {
-                const label = indicator.getAttribute("aria-label");
-                const match = label.match(/^[^\d%]*(?:(?<![-+.])(\d{1,3})\s*%|%\s*(\d{1,3}))[^\d%]*$/);
-                const percent = Number(match?.[1] ?? match?.[2]);
+                const label = indicator.getAttribute("aria-label").normalize("NFKC");
+                const match = label.match(/^[^\d%]*(?:(?<![-+.,−])(\d{1,3}(?:[.,]\d+)?)\s*%|%\s*(\d{1,3}(?:[.,]\d+)?))[^\d%]*$/);
+                const percent = Number((match?.[1] ?? match?.[2])?.replace(",", "."));
                 if (percent <= 100) data.context = percent / 100;
             }
             // The navigator counts turns even when older messages are not mounted.
             const nav = active.view.querySelector('nav[data-testid="conversation-navigator"][data-turn-count]');
-            if (nav && pulseVisible(nav) && /^[1-9]\d*$/.test(nav.dataset.turnCount)) {
+            if (nav && nav.closest("[data-cascade-id]") === active.view && !nav.closest(excluded) &&
+                pulseVisible(nav) && /^[1-9]\d*$/.test(nav.dataset.turnCount)) {
                 const turns = Number(nav.dataset.turnCount);
-                if (turns >= 2 && Number.isSafeInteger(turns)) data.turns = turns;
+                if (Number.isSafeInteger(turns)) data.turns = turns;
             }
             return Object.keys(data).length ? data : null;
         }

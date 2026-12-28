@@ -20,6 +20,9 @@ var deepSeekHarness string
 //go:embed Antigravity.js
 var antigravity string
 
+//go:embed Antigravity.sql
+var AntigravityQuery string
+
 // Check the Hub's page markers before sending any images or settings to a loopback target.
 var HubCheck = "(() => {\n" + layout + "\n" + antigravity + "\nreturn antigravity().accepts(); })()"
 

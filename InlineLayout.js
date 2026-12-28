@@ -161,7 +161,7 @@ function attachPulse(render, desktop = null) {
                 cast = null;
             }
             if (liveMask) cast ??= liveCompanions(shadow, variant, liveMask);
-            render(shadow, data, variant, pending.fields, pending.styles, cast);
+            render(shadow, data, variant, pending.fields, pending.styles, cast, desktop?.keepEmpty);
             if (!artOnly) {
                 details ??= pulseDetails(shadow);
                 details.update(pending.data, pending.version, pending.trigger);
@@ -309,19 +309,31 @@ function installPulse(kind = "codex") {
                 // Other clients expose different subsets. Never carry a previous session's metrics into a new composer.
                 const native = current && fields?.length ? desktop.usage() : null;
                 data = {...(current && expected === current ? data : null)};
-                // A live context ring can get ahead of the on-disk checkpoint during streaming.
-                if (native?.context != null && Math.round(100 * native.context) !== Math.round(100 * data.context)) {
+                if (kind === "antigravity" && native?.turns != null && data.turns != null && data.turns !== native.turns) {
+                    delete data.output;
+                    delete data.context;
                     delete data.contextTokens;
                     delete data.window;
-                    data.context = native.context;
+                }
+                // A live context ring can get ahead of the on-disk checkpoint during streaming.
+                if (native?.context != null) {
+                    const changed = (kind !== "antigravity" || data.context != null) &&
+                        Math.round(100 * native.context) !== Math.round(100 * data.context);
+                    if (changed) {
+                        delete data.contextTokens;
+                        delete data.window;
+                    }
+                    if (changed || kind === "antigravity") data.context = native.context;
                 }
                 if (native?.turns != null) data.turns = native.turns;
-                fields = (fields ?? []).filter(key => Number.isFinite(data[key]) && data[key] >= 0);
+                // Hub may omit both indicators, including on a new conversation. Only settings hide its bar.
+                fields ??= [];
+                if (!desktop.keepEmpty) fields = fields.filter(key => Number.isFinite(data[key]) && data[key] >= 0);
             }
             const artOnly = fields?.length === 0;
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
-            const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
+            const visible = artOnly ? {} : current && (current === expected || desktop?.keepEmpty) && (data ?? (local ? {} : null));
             const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale, language, live2D, liveDisabledMask);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);

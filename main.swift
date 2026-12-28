@@ -54,7 +54,7 @@ extension DesktopClient {
         switch self {
         case .codex: return true
         case .deepseek: return [.cache, .sessionTokens, .contextTokens, .context, .input, .turns].contains(field)
-        case .antigravity: return field == .context || field == .turns
+        case .antigravity: return [.cache, .sessionTokens, .contextTokens, .context, .input, .output, .turns, .compactions].contains(field)
         }
     }
 }
@@ -203,6 +203,7 @@ final class DesktopConnection: ObservableObject, Identifiable {
     }
 
     var executable: URL? { id.bundle?.executableURL?.standardizedFileURL }
+    var childPID: pid_t? { bridge?.ownsProcess == true ? bridge?.clientPID : nil }
     var clients: [NSRunningApplication] {
         guard let executable else { return [] }
         return NSRunningApplication.runningApplications(withBundleIdentifier: id.identifier)
@@ -331,12 +332,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     var installedClients: Set<DesktopClient> { installed ? selectedClients : [] }
     var attachedPIDs: [DesktopClient: pid_t] {
         var result: [DesktopClient: pid_t] = [:]
-        for connection in connections { result[connection.id] = connection.bridge?.clientPID }
+        for connection in connections { result[connection.id] = connection.childPID }
         return result
     }
-    var clientsIdle: Bool { connections.allSatisfy { $0.bridge == nil && !$0.launching } }
+    var clientsIdle: Bool { connections.allSatisfy { $0.childPID == nil && !$0.launching } }
     var canRestartClients: Bool {
-        connections.allSatisfy { !$0.launching && ($0.bridge == nil || installedClients.contains($0.id)) }
+        connections.allSatisfy { !$0.launching && ($0.childPID == nil || installedClients.contains($0.id)) }
     }
 
     func selectDesktop(_ next: DesktopClient) {
@@ -350,7 +351,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         if enabled {
             selectedClients.insert(connection.id)
             connection.enabled = true
-            refresh(connection)
+            if !attachMonitor(connection) { refresh(connection) }
         } else {
             selectedClients.remove(connection.id)
             connection.hide()
@@ -402,13 +403,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             catch { notice = "更新后未能恢复登录项，请在系统设置中检查 PawPeek。" }
         }
         updates.start()
-        if !login { showWindow() }
+        if login { detect() } else { showWindow() }
         if updated { resumeClients(resume) }
     }
 
     private func detect() {
-        for connection in connections { connection.detect() }
         loginReady = SMAppService.mainApp.status == .enabled
+        for connection in connections {
+            connection.detect()
+            if connection.running && loginReady { attachMonitor(connection) }
+        }
     }
 
     @MainActor private func showWindow() {
@@ -459,6 +463,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             window?.close()
             return .terminateCancel
         }
+        if let external = connections.first(where: { $0.bridge?.ownsProcess == false }) {
+            external.hide()
+            external.worker.async {
+                DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+            }
+            return .terminateLater
+        }
         return .terminateNow
     }
 
@@ -492,7 +503,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 connection.message = ""
                 if install {
                     connection.enabled = true
-                    refresh(connection)
+                    if !attachMonitor(connection) { refresh(connection) }
                 } else {
                     connection.hide()
                 }
@@ -524,6 +535,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             SMAppService.openSystemSettingsLoginItems()
         } else if connection.url != nil, detected == connection.url {
             if let client = connection.clients.first {
+                if attachMonitor(connection) { return }
+                // Relaunching a custom AGY profile without its arguments can hide its plugins.
+                if desktop == .antigravity, launchCommand(client.processIdentifier) != connection.executable?.path {
+                    connection.message = "客户端已由其他方式启动"
+                    return
+                }
                 let alert = NSAlert()
                 alert.messageText = tr("重启 {client} 并接入 PawPeek？").replacingOccurrences(of: "{client}", with: desktop.name)
                 alert.informativeText = desktop.text("正在运行的任务可能中断。你也可以等任务完成后再打开客户端。")
@@ -577,7 +594,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                   Darwin.kill(app.processIdentifier, 0) == 0 else { return }
             timer.invalidate()
             connection.running = true
-            guard SMAppService.mainApp.status == .enabled, let executable = connection.executable,
+            guard SMAppService.mainApp.status == .enabled, !self.attachMonitor(connection), let executable = connection.executable,
                   self.isPlainNewLaunch(app.processIdentifier, executable: executable) else { return }
             // Bundle caches Info.plist across an in-place update. Only a known
             // build change may bypass the relaunch loop guard.
@@ -595,22 +612,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         }
     }
 
+    private func launchCommand(_ pid: pid_t) -> String? {
+        let ps = Process(), pipe = Pipe()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-ww", "-p", String(pid), "-o", "command="]
+        ps.standardOutput = pipe
+        do { try ps.run() } catch { return nil }
+        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        ps.waitUntilExit()
+        return ps.terminationStatus == 0 ? String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines) : nil
+    }
+
+    @discardableResult private func attachMonitor(_ connection: DesktopConnection) -> Bool {
+        guard connection.id == .antigravity, installedClients.contains(.antigravity), !busy,
+              connection.bridge == nil, !connection.launching, SMAppService.mainApp.status == .enabled,
+              let executable = connection.executable, let resources = Bundle.main.resourceURL else { return false }
+        let candidates = connection.clients
+        guard candidates.count == 1, let app = candidates.first, let command = launchCommand(app.processIdentifier) else { return false }
+        let monitor = executable.path + " --remote-debugging-port=0"
+        guard command == monitor || command == monitor + " --remote-debugging-address=127.0.0.1",
+              !app.isTerminated else { return false }
+        connection.launchCheck?.invalidate()
+        connection.running = true
+        connection.message = "正在接入 Codex"
+        bind(Client(antigravityMonitorPID: app.processIdentifier), to: connection, resources: resources)
+        return true
+    }
+
     private func isPlainNewLaunch(_ pid: pid_t, executable: URL) -> Bool {
         // launchDate can be nil. Check process age and skip URL, update and custom launches.
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
         let born = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000
-        guard (0..<5).contains(Date().timeIntervalSince1970 - born) else { return false }
-        let ps = Process(), pipe = Pipe()
-        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
-        ps.arguments = ["-ww", "-p", String(pid), "-o", "command="]
-        ps.standardOutput = pipe
-        do { try ps.run() } catch { return false }
-        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
-        ps.waitUntilExit()
-        let command = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines)
-        return ps.terminationStatus == 0 && command == executable.path &&
+        return (0..<5).contains(Date().timeIntervalSince1970 - born) && launchCommand(pid) == executable.path &&
             (0..<5).contains(Date().timeIntervalSince1970 - born)
     }
 
@@ -663,28 +698,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
     }
 
     private func launch(_ connection: DesktopConnection) {
-        let desktop = connection.id
         connection.message = "正在接入 Codex"
         do {
             guard let executable = connection.executable, let resources = Bundle.main.resourceURL else { throw ClientError.missingResources }
-            let client = try Client(app: executable)
-            let bridge = Bridge(client: client, desktop: desktop, home: home, resources: resources)
-            connection.bridge = bridge
-            connection.launching = false
-            connection.enabled = true
-            let pid = client.pid
-            let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-            exit.setEventHandler { [weak self, weak connection] in
-                while waitpid(pid, nil, WNOHANG) == -1 && errno == EINTR {}
-                guard let self, let connection, connection.bridge === bridge else { return }
-                MainActor.assumeIsolated { self.clientClosed(connection) }
-            }
-            connection.clientExit = exit
-            exit.activate()
-            refresh(connection)
+            bind(try Client(app: executable), to: connection, resources: resources)
         } catch {
             launchFailed(connection, message: "启动失败，请检查 Codex 客户端安装位置")
         }
+    }
+
+    private func bind(_ client: Client, to connection: DesktopConnection, resources: URL) {
+        let bridge = Bridge(client: client, desktop: connection.id, home: home, resources: resources)
+        connection.bridge = bridge
+        connection.launching = false
+        connection.enabled = true
+        let pid = client.pid
+        let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        exit.setEventHandler { [weak self, weak connection] in
+            if bridge.ownsProcess {
+                while waitpid(pid, nil, WNOHANG) == -1 && errno == EINTR {}
+            }
+            guard let self, let connection, connection.bridge === bridge else { return }
+            MainActor.assumeIsolated { self.clientClosed(connection) }
+        }
+        connection.clientExit = exit
+        exit.activate()
+        refresh(connection)
     }
 
     @MainActor private func clientClosed(_ connection: DesktopConnection) {
@@ -827,6 +866,8 @@ if CommandLine.arguments.contains("--self-check") {
           harness.contains("function deepSeekHarness("),
           let hub = try? String(contentsOf: dir.appendingPathComponent("Antigravity.js"), encoding: .utf8),
           hub.contains("function antigravity("),
+          let query = try? String(contentsOf: dir.appendingPathComponent("Antigravity.sql"), encoding: .utf8),
+          query.contains("FROM conversations JOIN steps"),
           let live = try? String(contentsOf: dir.appendingPathComponent("Live2D.js"), encoding: .utf8),
           live.contains("function liveActorMask("), live.contains("function liveCompanions("),
           live.contains("function dragonRig("), live.contains("function dragonCut("),

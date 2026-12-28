@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 private final class Page {
     let session: String
@@ -25,10 +26,12 @@ final class Bridge {
     private let client: Client
     private let desktop: DesktopClient
     var clientPID: pid_t { client.pid }
+    var ownsProcess: Bool { client.ownsProcess }
     private let home: URL
     private let resources: URL
     private var script: String?
     private var hubCheck: String?
+    private lazy var hubQuery = try? source(["Antigravity.sql"])
     private var retries: [String: (delay: TimeInterval, deadline: TimeInterval)] = [:]
     private var pages: [String: Page] = [:]
 
@@ -51,6 +54,23 @@ final class Bridge {
         try files.map {
             try String(contentsOf: resources.appendingPathComponent($0), encoding: .utf8)
         }.joined(separator: "\n")
+    }
+
+    private func antigravityUsage(_ key: String) -> [String: Double]? {
+        guard UUID(uuidString: key) != nil, let hubQuery else { return nil }
+        let file = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite")
+        var db, query: OpaquePointer?
+        defer {
+            sqlite3_finalize(query)
+            sqlite3_close(db)
+        }
+        guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, hubQuery, -1, &query, nil) == SQLITE_OK,
+              sqlite3_bind_text(query, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+              sqlite3_step(query) == SQLITE_ROW, let text = sqlite3_column_text(query, 0) else { return nil }
+        let data = Data(bytes: text, count: Int(sqlite3_column_bytes(query, 0)))
+        return try? JSONDecoder().decode([String: Double?].self, from: data).compactMapValues { $0 }
     }
 
     private func installationScript() throws -> String {
@@ -94,6 +114,7 @@ final class Bridge {
 
     func clear() {
         for id in Array(pages.keys) { detach(id) }
+        client.disconnectMonitor()
         retries.removeAll()
         script = nil
         hubCheck = nil
@@ -128,6 +149,8 @@ final class Bridge {
         let data: String
         if desktop == .deepseek, !fields.isEmpty, !page.key.isEmpty {
             data = String(decoding: try encoder.encode(page.harness.read(page.key)), as: UTF8.self)
+        } else if desktop == .antigravity, !fields.isEmpty {
+            data = String(decoding: try encoder.encode(antigravityUsage(page.key)), as: UTF8.self)
         } else {
             data = String(decoding: try encoder.encode(usage), as: UTF8.self)
         }

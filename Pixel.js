@@ -110,7 +110,7 @@ function companionStrip(doc, group, mask, cast) {
   return image;
 }
 
-function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, cast = null) {
+function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields, styles = {}, cast = null, keepEmpty = false) {
   const doc = shadowRoot.ownerDocument;
   const language = shadowRoot.host.lang || 'zh-Hans';
   const tr = pulseTranslator(language);
@@ -288,20 +288,20 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       @container (max-width:275px) { .pulse { --preferred:160px; } .pulse:not(.custom) .cache { display:none; } }
       @container (max-width:205px) { .unit { --pad:1px; font-size:11px; } .firstTime { min-width:0; } }
       @container (max-width:175px) { .pulse:not(.custom) .rate, .expanded:not(.custom) .first { display:none; } }
-      /* In a custom order the leftmost fields have priority, regardless of metric. */
+      /* Collapse low-priority fields without moving the remaining buttons. */
       .pulse.custom { --content:max(var(--art, 308px), var(--fields-width)); }
       .companions[data-variant^="all"] + .pulse { --art:min(510px, 58cqi + 26px); }
-      @container (max-width:885px) { .custom .unit:nth-child(n+10) { display:none; } }
-      @container (max-width:805px) { .custom .unit:nth-child(n+9) { display:none; } }
-      @container (max-width:745px) { .custom .unit:nth-child(n+8) { display:none; } }
-      @container (max-width:675px) { .custom .unit:nth-child(n+7) { display:none; } }
-      @container (max-width:595px) { .custom .unit:nth-child(n+6) { display:none; } }
+      @container (max-width:885px) { .custom [data-priority="10"] { display:none; } }
+      @container (max-width:805px) { .custom [data-priority="9"] { display:none; } }
+      @container (max-width:745px) { .custom [data-priority="8"] { display:none; } }
+      @container (max-width:675px) { .custom [data-priority="7"] { display:none; } }
+      @container (max-width:595px) { .custom [data-priority="6"] { display:none; } }
       @container (max-width:520px) { .custom .unit button { padding-inline:var(--pad); gap:3px; } }
-      @container (max-width:495px) { .custom .unit:nth-child(n+5) { display:none; } }
+      @container (max-width:495px) { .custom [data-priority="5"] { display:none; } }
       @container (max-width:405px) { .custom .unit { font-size:11px; } }
-      @container (max-width:385px) { .custom .unit:nth-child(n+4) { display:none; } }
-      @container (max-width:295px) { .custom .unit:nth-child(n+3) { display:none; } }
-      @container (max-width:205px) { .custom .unit:nth-child(n+2) { display:none; } }
+      @container (max-width:385px) { .custom [data-priority="4"] { display:none; } }
+      @container (max-width:295px) { .custom [data-priority="3"] { display:none; } }
+      @container (max-width:205px) { .custom [data-priority="2"] { display:none; } }
       @container (max-width:990px) { .expanded .unit button { padding-inline:3px; gap:3px; } .expanded .suffix { display:none; } }
       @container (max-width:845px) { .expanded .unit button { font-size:11px; padding-inline:2px; } }
     `;
@@ -413,9 +413,13 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
   const remaining = data.window > 0 && valid(contextTokens) ? Math.max(0, data.window - contextTokens) : null;
   const hint = remaining == null ? tr('上下文已用量与占用率') : tr('上下文剩余约 {n} tokens', {n: remaining.toLocaleString('en-US')});
   const tones = {};
+  // In narrow Hub panes an empty cache reading must not displace a live page reading.
+  const priority = keepEmpty ? [...fields].sort((a, b) => valid(data[b]) - valid(data[a])) : fields;
   let expanded = false;
   for (const button of bar.querySelectorAll('[data-metric]')) {
     const key = button.dataset.metric;
+    const rank = String(priority.indexOf(key) + 1);
+    if (button.parentElement.dataset.priority !== rank) button.parentElement.dataset.priority = rank;
     const style = styles?.[key] ?? {};
     for (const name of ['value', 'label', 'iconColor', 'empty', 'good', 'warn', 'bad']) {
       const color = style[name];
@@ -461,7 +465,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     }
     if (isContext) {
       const mark = button.querySelector('.mark');
-      const fraction = valid(context) ? Math.min(1, context) : 0;
+      const fraction = valid(context) ? Math.min(1, context) : null;
       // The default narrow layout collapses the token count and keeps just the percentage.
       const compactRing = !icon && key === 'context' && !styles?.contextTokens?.icon;
       contextRing(mark, icon === 'context' || compactRing ? fraction : null);

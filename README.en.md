@@ -31,10 +31,10 @@ PawPeek follows your system language by default. It supports English, Simplified
 
 The v0.0.15 downloads support Codex only. With a build from the current source, one copy of PawPeek can connect to Codex, [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), and Antigravity (AGY) at the same time. Only Codex is checked on first use. Check any other apps you want in the settings window. Switching the usage preview leaves connections intact. Unchecking an app keeps it running.
 
-- **macOS** — All selected apps share one PawPeek login item. If an app is already running when you first connect it, restart just that app or let PawPeek connect the next time you launch it.
+- **macOS** — All selected apps share one PawPeek login item. If an app is already running when you first connect it, restart just that app or let PawPeek connect the next time you launch it. If you use the AGY monitor plugin, launch Antigravity (Monitor) or Antigravity (Debug). PawPeek can share the existing local connection without restarting AGY.
 - **Windows** — Install a separate Start menu shortcut for each selected app. Launch each app from its shortcut. Other apps can keep running.
 
-DeepSeek Harness can show total tokens, recent input, context usage, cache hit rate and turns. Antigravity shows the context percentage and turn count reported by the page. Unavailable metrics stay hidden. If none are available, the companions stay above the input box.
+DeepSeek Harness can show total tokens, recent input, context usage, cache hit rate and turns. It hides unavailable metrics. Antigravity uses the page’s context percentage and turn count when available. If [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) has cached the session locally, PawPeek can also show total tokens, recent input, output for the current turn, cache hit rate, estimated context tokens and compaction count. Missing readings appear as “—”.
 
 Under **Companions**, turn on **Live2D** and choose which of the 12 designs to animate. Doujie and Seed have separate checkboxes. Unchecked designs use the original still artwork. Turning off Live2D preserves your choices. You can set the drooling expression separately.
 
@@ -53,7 +53,7 @@ Under **Companions**, turn on **Live2D** and choose which of the 12 designs to a
 
 ## Privacy, updates, and removal
 
-PawPeek accesses each selected app’s conversation page through a private debugging pipe and leaves app files unchanged. For Codex, it reads session logs from `CODEX_HOME` (default `~/.codex`). For DeepSeek Harness, it reads the current session’s usage cache under `DSH_HOME` (default `~/.dsh`). Antigravity metrics come solely from the page. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
+PawPeek uses a private debugging pipe by default and leaves app files unchanged. On macOS it can also reuse a loopback listener verified to belong to the running AGY process. PawPeek opens no new listening port. For Codex, it reads session logs from `CODEX_HOME` (default `~/.codex`). For DeepSeek Harness, it reads the current session’s usage cache under `DSH_HOME` (default `~/.dsh`). For Antigravity, it supplements page metrics with a read-only query for the current session’s numeric usage in `~/.gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite`. It skips account and quota data. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
 
 PawPeek checks GitHub for updates without sending conversations, keys, or usage data. Click **Check for updates** to check manually. Wait for tasks to finish before restarting.
 
