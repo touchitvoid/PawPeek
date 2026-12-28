@@ -100,7 +100,7 @@ final class Bridge {
     }
 
     private func update(_ page: Page, status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
-                        fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool, upgrade: inout String?,
+                        fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool, liveDisabledMask: Int, upgrade: inout String?,
                         changed: inout Bool, retry: Bool = true) throws -> Bool {
         if !page.installed {
             // A Hub window can initially be a settings page or an unrelated local preview.
@@ -134,7 +134,7 @@ final class Bridge {
         let updateJSON = String(decoding: try encoder.encode(status), as: UTF8.self)
         let fieldsJSON = String(decoding: try encoder.encode(fields), as: UTF8.self)
         let stylesJSON = String(decoding: try encoder.encode(styles), as: UTF8.self)
-        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON),\(stylesJSON),\(companionScale),'\(language)',\(live2D))"
+        let call = "globalThis.pawPeek.refresh(\(key),\(data),\(updateJSON),'\(theme.rawValue)','\(trigger.rawValue)','\(companions)',\(fieldsJSON),\(stylesJSON),\(companionScale),'\(language)',\(live2D),\(liveDisabledMask))"
         guard let state = try evaluate(call, in: page) as? Message, let current = state["key"] as? String else {
             throw ClientError.rejected
         }
@@ -152,7 +152,7 @@ final class Bridge {
             // Resolve the new thread immediately, bounded even during rapid navigation.
             if retry && !current.isEmpty && !fields.isEmpty {
                 return try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
-                                  fields: fields, styles: styles, companionScale: companionScale, live2D: live2D,
+                                  fields: fields, styles: styles, companionScale: companionScale, live2D: live2D, liveDisabledMask: liveDisabledMask,
                                   upgrade: &upgrade, changed: &changed, retry: false)
             }
             return fields.isEmpty && mounted
@@ -161,7 +161,7 @@ final class Bridge {
     }
 
     func refresh(status: UpdateStatus?, language: String, theme: PawPeekTheme, trigger: PopupTrigger, companions: String,
-                 fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool) throws -> (count: Int, upgrade: String?, changed: Bool) {
+                 fields: [MeterField], styles: [String: FieldStyle], companionScale: Int, live2D: Bool, liveDisabledMask: Int = 0) throws -> (count: Int, upgrade: String?, changed: Bool) {
         let options: Message = ["filter": [["type": "page"], ["exclude": true]]]
         let response = try client.call("Target.getTargets", options)
         guard let targets = response["targetInfos"] as? [Message] else { throw ClientError.rejected }
@@ -180,7 +180,7 @@ final class Bridge {
                 let page = try pages[id] ?? attach(to: id, prefix: prefix)
                 pages[id] = page
                 if try update(page, status: status, language: language, theme: theme, trigger: trigger, companions: companions,
-                              fields: fields, styles: styles, companionScale: companionScale, live2D: live2D,
+                              fields: fields, styles: styles, companionScale: companionScale, live2D: live2D, liveDisabledMask: liveDisabledMask,
                               upgrade: &upgrade, changed: &changed) { count += 1 }
                 retries[id] = nil
             } catch {

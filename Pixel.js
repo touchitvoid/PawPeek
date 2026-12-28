@@ -59,7 +59,17 @@ function contextRing(svg, fraction) {
   svg.lastElementChild.setAttribute('stroke-dasharray', fraction + ' 1');
 }
 
+function companionGroups(key) {
+  return key === 'all' ? ['global', 'china'] : key === 'allSeed' ? ['global', 'chinaSeed'] : [key];
+}
+
 // The same character can occupy different slots in the classic and regional strips.
+function companionSlots(group) {
+  return group === 'classic' ? [[0, 5, 1, 2, 3], [0, 270, 466, 637, 827, 1086]] :
+    group === 'global' ? [[0, 1, 2, 3], [0, 255, 415, 597, 828]] :
+    [[4, 5, 6, 7, 8, 9, 10], [0, 245, 400, 529, 669, 811, 960, 1164]];
+}
+
 function companionStrip(doc, group, mask, cast) {
   const image = doc.createElement('img');
   image.alt = '';
@@ -68,13 +78,13 @@ function companionStrip(doc, group, mask, cast) {
   image.src = companionArt[group];
   if (!mask && !cast) return image;
 
-  const [members, edges] = group === 'classic' ? [[0, 5, 1, 2, 3], [0, 270, 466, 637, 827, 1086]] :
-    group === 'global' ? [[0, 1, 2, 3], [0, 255, 415, 597, 828]] :
-    [[4, 5, 6, 7, 8, 9, 10], [0, 245, 400, 529, 669, 811, 960, 1164]];
+  const [members, edges] = companionSlots(group);
+  if (cast && !members.some(bit => cast.liveMask & (1 << bit))) cast = null;
   const overlay = members.some(bit => mask & (1 << bit));
   if (!overlay && !cast) return image;
   // The dragon also uses the drool sheet while thinking, regardless of the saved expression.
-  const layer = overlay || members.includes(1) ? doc.createElement('img') : null;
+  const dragon = (cast?.liveMask & 2) && members.includes(1);
+  const layer = overlay || dragon ? doc.createElement('img') : null;
   if (layer) layer.src = companionArt[group + 'Drool'];
   Promise.all([image.decode(), layer?.decode().then(() => layer, () => null)]).then(([, drool]) => {
     if (!image.parentNode) return; // A newer selection has already replaced this strip.
@@ -361,11 +371,10 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
 
   bar.parentElement.hidden = false;
   const companions = bar.previousElementSibling;
-  const selection = cast ? variant + ':live' : variant;
+  const selection = cast ? variant + ':live:' + cast.liveMask : variant;
   if (companions.dataset.selection !== selection) {
     const [key, mask] = variant.split(':');
-    const groups = key === 'all' ? ['global', 'china'] :
-      key === 'allSeed' ? ['global', 'chinaSeed'] : [key];
+    const groups = companionGroups(key);
     companions.dataset.selection = selection;
     companions.dataset.variant = key;
     companions.replaceChildren(...groups.map(group => companionStrip(doc, group, Number(mask), cast)));

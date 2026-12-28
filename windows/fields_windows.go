@@ -84,43 +84,54 @@ func (app desktopApp) supports(key string) bool {
 	}
 }
 
+func (bar *dataBar) snapshot(app desktopApp) *barSnapshot {
+	visible := make([]string, 0, len(bar.Fields))
+	styles := make(map[string]fieldStyle)
+	for _, field := range bar.Fields {
+		if bar.Hidden || field.Hidden || !app.supports(field.Key) {
+			continue
+		}
+		visible = append(visible, field.Key)
+		if style, ok := bar.Styles[field.Key]; ok {
+			styles[field.Key] = style
+		}
+	}
+	return &barSnapshot{visible, styles}
+}
+
 func (t *installer) applyDataBar(save bool) {
-	visible := make([]string, 0, len(t.bar.Fields))
-	supported := 0
+	visible, supported := 0, 0
 	enable := user.NewProc("EnableWindow")
 	for i, field := range t.bar.Fields {
 		var enabled uintptr
-		if t.desktop.supports(field.Key) {
+		if t.current.desktop.supports(field.Key) {
 			supported++
 			enabled = 1
 			if !field.Hidden {
-				visible = append(visible, field.Key)
+				visible++
 			}
 		}
 		enable.Call(t.fieldRows[i], enabled)
 		enable.Call(t.styleButtons[i], enabled)
 		setText(t.fieldRows[i], tr(field.title))
 	}
-	setText(t.fieldsButton, fmt.Sprintf(tr("显示字段（%d/%d）…"), len(visible), supported))
+	setText(t.fieldsButton, fmt.Sprintf(tr("显示字段（%d/%d）…"), visible, supported))
 	if t.bar.Hidden {
 		setText(t.barToggle, tr("已关闭"))
-		visible = visible[:0]
+		visible = 0
 	} else {
 		setText(t.barToggle, tr("已开启"))
 	}
-	if len(visible) == 0 {
+	if visible == 0 {
 		setText(t.fieldSummary, tr("当前仅显示 AI 娘"))
 	} else {
-		setText(t.fieldSummary, fmt.Sprintf(tr("已选 %d 项"), len(visible)))
+		setText(t.fieldSummary, fmt.Sprintf(tr("已选 %d 项"), visible))
 	}
-	// The pipe goroutine must see the same revision of the order and styles.
-	styles := make(map[string]fieldStyle)
-	for _, key := range visible {
-		if s, ok := t.bar.Styles[key]; ok {
-			styles[key] = s
-		}
+	// Each pipe sees one immutable revision filtered by its own client.
+	for i := range t.clients {
+		c := &t.clients[i]
+		c.visibleBar.Store(t.bar.snapshot(c.desktop))
 	}
-	t.visibleBar.Store(&barSnapshot{visible, styles})
 	t.refreshSettings(save)
 	if save {
 		data, _ := json.Marshal(t.bar)

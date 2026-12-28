@@ -95,8 +95,6 @@ const (
 	wmLaunch       = 0x8001
 	wmDispatch     = 0x8002
 	wmLaunchOther  = 0x8003
-	actionID       = 100
-	uninstallID    = 101
 	chooseID       = 102
 	updateID       = 103
 	systemID       = 104
@@ -116,13 +114,18 @@ const (
 	fieldsID       = 118
 	resetID        = 119
 	fieldID        = 120 // consecutive IDs in display order
-	restoreArtID   = 160
-	droolID        = 161 // consecutive IDs in companionNames order
+	resetEffectsID = 160
+	effectID       = 161 // companionNames followed by the separate Seed animation
+	liveActorsID   = 173
+	droolActorsID  = 174
 	scaleID        = 180
 	resetScaleID   = 181
 	languageID     = 182
 	liveToggleID   = 183
-	desktopID      = 184
+	desktopID      = 184 // one consecutive range per row control, in desktopApps order
+	desktopCheckID = 187
+	actionID       = 190
+	uninstallID    = 193
 	settingsKey    = `Software\PawPeek`
 	darkBackground = 0x24201e
 	updateTimer    = 1
@@ -140,7 +143,7 @@ var companionGroups = [...]struct{ key, title string }{
 	{"china", "国模组 · 7 人"}, {"all", "全员 · 11 人"},
 }
 
-// Bit positions are shared across groups and both Doubao styles.
+// Both Doubao styles share a face bit. Only Live2D has an extra bit for Seed.
 var companionNames = [...]string{
 	"Gemini", "GPT", "Claude", "Grok", "GLM", "DeepSeek", "Kimi", "Qwen", "豆包", "MiniMax", "MiMo",
 }
@@ -151,46 +154,60 @@ var companionOrder = map[string][]int{
 	"china":   {4, 5, 6, 7, 8, 9, 10},
 }
 
+// Each pipe owns its runtime state. The management window only selects which
+// connection to edit. Its selection is never read by a pipe goroutine.
+type desktopConnection struct {
+	desktop                       desktopApp
+	check, status, action, remove uintptr
+	checked                       bool
+	client, selected, message     string
+	installed, running            bool
+	mounted                       int
+	enabled, closeRequested       atomic.Bool
+	visibleBar                    atomic.Pointer[barSnapshot]
+	settingsChanged               chan struct{}
+}
+
 type installer struct {
-	window, path, status, hint, choose, action, remove, update uintptr
-	layoutUpdate                                               func(bool)
-	picker, barToggle, fieldsButton, fieldSummary              uintptr
-	scalePicker, languagePicker, desktopPicker, subtitle       uintptr
-	labels                                                     map[uintptr]string
-	groupButtons                                               [len(companionGroups)]uintptr
-	droolButtons                                               [len(companionNames)]uintptr
-	mainControls, pickerControls, fieldControls                []uintptr
-	picking                                                    uintptr
-	bar                                                        dataBar
-	fieldRows                                                  [len(defaultFields)]uintptr
-	styleButtons                                               [len(defaultFields)]uintptr
-	editor                                                     styleEditor
-	fieldBounds                                                [len(defaultFields)]image.Rectangle
-	drag                                                       *fieldDrag
-	pickerIcon                                                 *image.RGBA
-	previewSize                                                image.Point
-	previews, droolPreviews                                    map[string]*image.RGBA
-	home, programs, client, selected, message                  string
-	desktop                                                    desktopApp
-	installed, running                                         bool
-	enabled                                                    atomic.Bool
-	theme                                                      uint32
-	companionGroup, doubaoStyle, droolMask                     uint32
-	darkBrush                                                  uintptr
-	appearance                                                 atomic.Value // resolved "light" or "dark" for the pipe
-	companions                                                 atomic.Value // resolved artwork key for the pipe
-	companionScale                                             atomic.Uint32
-	live2D                                                     atomic.Bool
-	visibleBar                                                 atomic.Pointer[barSnapshot]
-	popupTrigger                                               atomic.Uint32
-	settingsChanged                                            chan struct{}
-	dispatch                                                   chan func()
-	updates                                                    atomic.Pointer[updateStatus]
-	checking, manualUpdate                                     bool
-	pending                                                    *downloadedUpdate
-	afterExit, applying                                        bool
-	permit                                                     io.WriteCloser
-	closeRequested                                             atomic.Bool
+	window, path, status, hint, choose, update    uintptr
+	layoutUpdate                                  func(bool)
+	picker, barToggle, fieldsButton, fieldSummary uintptr
+	scalePicker, languagePicker, subtitle         uintptr
+	labels                                        map[uintptr]string
+	groupButtons                                  [len(companionGroups)]uintptr
+	effectButtons                                 [len(companionNames) + 1]uintptr
+	resetEffects                                  uintptr
+	editingDrool                                  bool
+	mainControls, pickerControls, fieldControls   []uintptr
+	picking                                       uintptr
+	bar                                           dataBar
+	fieldRows                                     [len(defaultFields)]uintptr
+	styleButtons                                  [len(defaultFields)]uintptr
+	editor                                        styleEditor
+	fieldBounds                                   [len(defaultFields)]image.Rectangle
+	drag                                          *fieldDrag
+	pickerIcon                                    *image.RGBA
+	previewSize                                   image.Point
+	previews, droolPreviews                       map[string]*image.RGBA
+	home, programs                                string
+	clients                                       [len(desktopApps)]desktopConnection
+	current                                       *desktopConnection
+	theme                                         uint32
+	companionGroup, doubaoStyle, droolMask        uint32
+	darkBrush                                     uintptr
+	appearance                                    atomic.Value // resolved "light" or "dark" for the pipe
+	companions                                    atomic.Value // resolved artwork key for the pipe
+	companionScale                                atomic.Uint32
+	live2D                                        atomic.Bool
+	liveDisabledMask                              atomic.Uint32
+	popupTrigger                                  atomic.Uint32
+	dispatch                                      chan func()
+	updates                                       atomic.Pointer[updateStatus]
+	checking, manualUpdate                        bool
+	pending                                       *downloadedUpdate
+	afterExit, applying                           bool
+	permit                                        io.WriteCloser
+	reconnect                                     []desktopApp
 }
 
 func showMessage(owner uintptr, text string) {
@@ -270,14 +287,61 @@ func (t *installer) applyCompanions() {
 		}
 		setText(t.groupButtons[i], mark+tr(group.title))
 	}
-	for i, name := range companionNames {
-		name = tr(name)
-		if t.droolMask&(1<<i) != 0 {
-			name = "√ " + name
-		}
-		setText(t.droolButtons[i], name)
-	}
+	t.updateEffectButtons()
 	t.refreshSettings(changed)
+}
+
+func (t *installer) effectSelected(bit int) bool {
+	if t.editingDrool {
+		return t.droolMask&(1<<bit) != 0
+	}
+	return t.liveDisabledMask.Load()&(1<<bit) == 0
+}
+
+func (t *installer) updateEffectButtons() {
+	var enabled uintptr = 1
+	if t.editingDrool {
+		setText(t.resetEffects, tr("恢复原画"))
+	} else {
+		setText(t.resetEffects, tr("全选"))
+		if !t.live2D.Load() {
+			enabled = 0
+		}
+	}
+	enable := user.NewProc("EnableWindow")
+	enable.Call(t.resetEffects, enabled)
+	for i, handle := range t.effectButtons {
+		name := "Seed 娘"
+		if i < len(companionNames) {
+			name = companionNames[i]
+			if !t.editingDrool && name == "豆包" {
+				name = "豆姐"
+			}
+		} else if t.picking == pickerID {
+			var visible uintptr = 5 // SW_SHOW
+			if t.editingDrool {
+				visible = 0
+			}
+			user.NewProc("ShowWindow").Call(handle, visible)
+		}
+		label := tr(name)
+		if t.effectSelected(i) {
+			label = "√ " + label
+		}
+		setText(handle, label)
+		enable.Call(handle, enabled)
+	}
+}
+
+func (t *installer) setLiveDisabledMask(mask uint32) {
+	if !t.live2D.Load() || t.liveDisabledMask.Swap(mask) == mask {
+		return
+	}
+	t.updateEffectButtons()
+	t.refreshSettings(true)
+	if !writeSetting("LiveDisabledMask", mask) {
+		showMessage(t.window, tr("无法保存 Live2D 设置，仅本次生效。"))
+	}
 }
 
 func companionIcon(side int) (*image.RGBA, error) {
@@ -394,7 +458,7 @@ func (t *installer) showPicker(id uintptr) {
 		visibility.Call(handle, 0)
 	}
 	for _, handle := range pages[id] {
-		if handle != t.remove && handle != t.choose {
+		if handle != t.choose {
 			visibility.Call(handle, 5)
 		}
 	}
@@ -406,10 +470,11 @@ func (t *installer) showPicker(id uintptr) {
 		}
 		t.render()
 	case pickerID:
+		t.updateEffectButtons()
 		focus = t.groupButtons[t.companionGroup]
 	case fieldsID:
 		for i, field := range t.bar.Fields {
-			if t.desktop.supports(field.Key) {
+			if t.current.desktop.supports(field.Key) {
 				focus = t.fieldRows[i]
 				break
 			}
@@ -425,17 +490,35 @@ func (t *installer) showPicker(id uintptr) {
 	t.refreshSettings(false)
 }
 
-func (t *installer) refreshSettings(changed bool) {
-	if changed && t.running {
+func (c *desktopConnection) refresh() {
+	if c.running {
 		select {
-		case t.settingsChanged <- struct{}{}:
+		case c.settingsChanged <- struct{}{}:
 		default:
+		}
+	}
+}
+
+func (t *installer) refreshSettings(changed bool) {
+	if changed {
+		for i := range t.clients {
+			t.clients[i].refresh()
 		}
 	}
 	user.NewProc("RedrawWindow").Call(t.window, 0, 0, 0x85) // invalidate and erase all children
 }
 
-func runInstaller(home string, launch int) error {
+func readDesktopClients() uint32 {
+	// Fall back to the legacy selection only when the mask is absent.
+	// Zero is a valid mask with all clients turned off.
+	index := readSetting(settingsKey, "DesktopClient", 0)
+	if index >= uint32(len(desktopApps)) {
+		index = 0
+	}
+	return readSetting(settingsKey, "DesktopClientMask", 1<<index) & ((1 << len(desktopApps)) - 1)
+}
+
+func runInstaller(home string, launches []int) error {
 	user.NewProc("SetProcessDPIAware").Call()
 	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 2) // COINIT_APARTMENTTHREADED
 	if int32(hr) < 0 {
@@ -447,8 +530,20 @@ func runInstaller(home string, launch int) error {
 	if err != nil {
 		return err
 	}
-	t := &installer{home: home, programs: programs, labels: make(map[uintptr]string),
-		dispatch: make(chan func(), 8), settingsChanged: make(chan struct{}, 1)}
+	t := &installer{home: home, programs: programs, labels: make(map[uintptr]string), dispatch: make(chan func(), 8)}
+	checked := readDesktopClients()
+	for i, app := range desktopApps {
+		c := &t.clients[i]
+		c.desktop = app
+		c.checked = checked&(1<<i) != 0
+		c.settingsChanged = make(chan struct{}, 1)
+		if c.checked && t.current == nil {
+			t.current = c
+		}
+	}
+	if t.current == nil {
+		t.current = &t.clients[0]
+	}
 	t.theme = readSetting(settingsKey, "Theme", 0)
 	if t.theme > darkID-systemID {
 		t.theme = 0
@@ -464,6 +559,7 @@ func runInstaller(home string, launch int) error {
 	}
 	t.droolMask = readSetting(settingsKey, "DroolMask", 0) & ((1 << len(companionNames)) - 1)
 	t.live2D.Store(readSetting(settingsKey, "Live2D", 1) != 0)
+	t.liveDisabledMask.Store(readSetting(settingsKey, "LiveDisabledMask", 0) & ((1 << len(t.effectButtons)) - 1))
 	percent := readSetting(settingsKey, "CompanionScale", 100)
 	if percent < minCompanionScale || percent > maxCompanionScale || (percent-minCompanionScale)%companionScaleStep != 0 {
 		percent = 100
@@ -552,35 +648,33 @@ func runInstaller(home string, launch int) error {
 		user.NewProc("MoveWindow").Call(t.update, scale(318), scale(y), scale(142), scale(h), 1)
 	}
 	add("STATIC", "", 0x10, 0, body, 24, 84, 436, 2)
-	t.desktopPicker = add("COMBOBOX", "", 0x210003, desktopID, body, 24, 92, 286, 132)
-	for _, app := range desktopApps {
-		name := app.name
-		if app.kind == "codex" {
-			name = "Codex / ChatGPT"
-		}
-		user.NewProc("SendMessageW").Call(t.desktopPicker, 0x143, 0, uintptr(unsafe.Pointer(wide(name)))) // CB_ADDSTRING
+	for i := range t.clients {
+		c := &t.clients[i]
+		y := 91 + 34*i
+		c.check = add("BUTTON", c.desktop.name, 0x10002, desktopCheckID+uintptr(i), body, 24, y, 158, 28) // WS_TABSTOP | BS_CHECKBOX
+		c.status = add("BUTTON", "", button, desktopID+uintptr(i), caption, 188, y, 100, 28)
+		c.action = add("BUTTON", "", button, actionID+uintptr(i), caption, 296, y, 78, 28)
+		c.remove = add("BUTTON", "卸载", button, uninstallID+uintptr(i), caption, 382, y, 78, 28)
 	}
-	t.path = add("STATIC", "", 0x8080, 0, body, 24, 120, 286, 24) // SS_PATHELLIPSIS | SS_NOPREFIX
-	t.choose = add("BUTTON", "选择客户端…", button, chooseID, body, 318, 100, 142, 32)
-	add("STATIC", "语言", 0, 0, bold, 24, 154, 112, 22)
-	t.languagePicker = add("COMBOBOX", "", 0x210003, languageID, body, 140, 152, 320, 246)
-	add("STATIC", "主题", 0, 0, bold, 24, 191, 112, 22)
-	add("BUTTON", "跟随系统", button, systemID, body, 140, 185, 112, 32)
-	add("BUTTON", "浅色", button, lightID, body, 260, 185, 96, 32)
-	add("BUTTON", "深色", button, darkID, body, 364, 185, 96, 32)
-	add("STATIC", "显示数据栏", 0, 0, bold, 24, 228, 112, 22)
-	t.barToggle = add("BUTTON", "", button, barID, body, 140, 222, 156, 32)
-	t.fieldsButton = add("BUTTON", "", button, fieldsID, body, 304, 222, 156, 32)
-	add("STATIC", "数据弹窗", 0, 0, bold, 24, 265, 112, 22)
-	add("BUTTON", "悬浮显示", button, hoverID, body, 140, 259, 156, 32)
-	add("BUTTON", "点击显示", button, clickID, body, 304, 259, 156, 32)
-	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 302, 112, 22)
-	t.picker = add("BUTTON", "", button, pickerID, body, 140, 296, 320, 32)
+	t.path = add("STATIC", "", 0x8080, 0, caption, 24, 194, 286, 20) // SS_PATHELLIPSIS | SS_NOPREFIX
+	t.choose = add("BUTTON", "选择客户端…", button, chooseID, body, 318, 190, 142, 26)
+	add("STATIC", "语言", 0, 0, bold, 24, 224, 112, 22)
+	t.languagePicker = add("COMBOBOX", "", 0x210003, languageID, body, 140, 222, 320, 246)
+	add("STATIC", "主题", 0, 0, bold, 24, 261, 112, 22)
+	add("BUTTON", "跟随系统", button, systemID, body, 140, 255, 112, 32)
+	add("BUTTON", "浅色", button, lightID, body, 260, 255, 96, 32)
+	add("BUTTON", "深色", button, darkID, body, 364, 255, 96, 32)
+	add("STATIC", "显示数据栏", 0, 0, bold, 24, 298, 112, 22)
+	t.barToggle = add("BUTTON", "", button, barID, body, 140, 292, 156, 32)
+	t.fieldsButton = add("BUTTON", "", button, fieldsID, body, 304, 292, 156, 32)
+	add("STATIC", "数据弹窗", 0, 0, bold, 24, 335, 112, 22)
+	add("BUTTON", "悬浮显示", button, hoverID, body, 140, 329, 156, 32)
+	add("BUTTON", "点击显示", button, clickID, body, 304, 329, 156, 32)
+	add("STATIC", "AI 娘选择", 0, 0, bold, 24, 372, 112, 22)
+	t.picker = add("BUTTON", "", button, pickerID, body, 140, 366, 320, 32)
 	t.pickerIcon, _ = companionIcon(int(scale(28)))
-	t.status = add("STATIC", "", 0, 0, bold, 24, 336, 436, 23)
-	t.hint = add("STATIC", "", 0, 0, body, 24, 362, 436, 60)
-	t.remove = add("BUTTON", "", button, uninstallID, body, 24, 428, 190, 38)
-	t.action = add("BUTTON", "", button, actionID, bold, 270, 428, 190, 38)
+	t.status = add("STATIC", "", 0, 0, bold, 24, 406, 436, 23)
+	t.hint = add("STATIC", "", 0, 0, body, 24, 432, 436, 52)
 
 	controls = &t.pickerControls
 	add("STATIC", "AI 娘选择", 0, 0, title, 24, 14, 204, 34)
@@ -601,11 +695,12 @@ func runInstaller(home string, launch int) error {
 	add("STATIC", "豆包形象", 0, 0, bold, 24, 324, 112, 22)
 	add("BUTTON", "豆姐", button, doujieID, body, 140, 318, 156, 32)
 	add("BUTTON", "Seed 娘", button, seedID, body, 304, 318, 156, 32)
-	add("STATIC", "流口水（可多选）", 0, 0, bold, 24, 356, 436, 22)
-	for i := range companionNames {
-		t.droolButtons[i] = add("BUTTON", "", button, droolID+uintptr(i), body, 24+111*(i%4), 382+32*(i/4), 103, 28)
+	add("BUTTON", "角色动画", button, liveActorsID, caption, 24, 356, 120, 26)
+	add("BUTTON", "流口水（可多选）", button, droolActorsID, caption, 152, 356, 192, 26)
+	t.resetEffects = add("BUTTON", "", button, resetEffectsID, caption, 352, 356, 108, 26)
+	for i := range t.effectButtons {
+		t.effectButtons[i] = add("BUTTON", "", button, effectID+uintptr(i), body, 24+111*(i%4), 386+32*(i/4), 103, 28)
 	}
-	add("BUTTON", "恢复原画", button, restoreArtID, body, 357, 446, 103, 28)
 
 	controls = &t.fieldControls
 	t.fieldControls = append(t.fieldControls, done)
@@ -626,20 +721,22 @@ func runInstaller(home string, launch int) error {
 	if failed {
 		return errors.New(tr("无法创建安装控件。"))
 	}
+	for i := range t.clients {
+		t.detect(&t.clients[i])
+	}
 	t.applyTheme()
 	t.applyLanguage()
-	index := launch
-	if index < 0 {
-		index = int(readSetting(settingsKey, "DesktopClient", 0))
-		if index < 0 || index >= len(desktopApps) {
-			index = 0
-		}
-	}
-	t.load(index)
-	if launch >= 0 && t.installed && t.client != "" {
-		t.start()
-	} else {
+	t.render()
+	if len(launches) == 0 {
 		t.show()
+	}
+	for _, index := range launches {
+		c := t.selectClient(index)
+		if c.checked && c.installed {
+			t.start(c)
+		} else {
+			t.show()
+		}
 	}
 	if repository != "" {
 		t.checkUpdates(false)
@@ -663,21 +760,24 @@ func runInstaller(home string, launch int) error {
 				continue
 			}
 		}
-		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker || msg.window == t.languagePicker || msg.window == t.desktopPicker
+		combo := msg.window == t.editor.icon || msg.window == t.editor.iconSize || msg.window == t.scalePicker || msg.window == t.languagePicker
 		if msg.message == 0x100 && combo && (msg.wparam == 13 || msg.wparam == 27) {
 			if open, _, _ := user.NewProc("SendMessageW").Call(msg.window, 0x157, 0, 0); open != 0 { // CB_GETDROPPEDSTATE
 				user.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg)))
 				continue
 			}
 		}
-		if msg.message == 0x100 && msg.wparam == 13 && (t.picking != 0 || msg.window == t.picker ||
-			msg.window == t.fieldsButton || msg.window == t.barToggle) { // Enter
-			target := msg.window
-			if target == t.editor.text || target == t.editor.low || target == t.editor.high || combo {
-				target = done
+		if msg.message == 0x100 && msg.wparam == 13 { // Enter
+			id, _, _ := user.NewProc("GetDlgCtrlID").Call(msg.window)
+			if t.picking != 0 || msg.window == t.picker || msg.window == t.fieldsButton ||
+				msg.window == t.barToggle || (id >= desktopID && id < uninstallID+uintptr(len(t.clients))) {
+				target := msg.window
+				if target == t.editor.text || target == t.editor.low || target == t.editor.high || combo {
+					target = done
+				}
+				user.NewProc("SendMessageW").Call(target, 0xf5, 0, 0) // BM_CLICK
+				continue
 			}
-			user.NewProc("SendMessageW").Call(target, 0xf5, 0, 0) // BM_CLICK
-			continue
 		}
 		if handled, _, _ := user.NewProc("IsDialogMessageW").Call(t.window, uintptr(unsafe.Pointer(&msg))); handled == 0 {
 			user.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg)))
@@ -691,7 +791,7 @@ func setText(handle uintptr, text string) {
 }
 
 func (t *installer) applyLanguage() {
-	// Keep the original labels for all pages so switching does not recreate controls or detach the client.
+	// Switching languages updates the existing controls without interrupting any pipe.
 	for control, key := range t.labels {
 		setText(control, tr(key))
 	}
@@ -714,87 +814,135 @@ func (t *installer) applyLanguage() {
 	t.renderUpdate()
 }
 
-func (t *installer) load(index int) {
-	t.desktop, t.message = desktopApps[index], ""
-	t.applyDataBar(false)
-	user.NewProc("SendMessageW").Call(t.desktopPicker, 0x14e, uintptr(index), 0) // CB_SETCURSEL
-	if readSetting(settingsKey, "DesktopClient", 0) != uint32(index) {
-		writeSetting("DesktopClient", uint32(index))
+func (t *installer) detect(c *desktopConnection) {
+	if c.running {
+		return
 	}
-	selected, err := t.shortcut(false)
-	t.installed = err == nil
-	t.selected = selected
-	t.client = t.desktop.findClient(selected)
+	selected, err := t.shortcut(c, false)
+	if err == nil || c.installed {
+		c.selected = selected
+	}
+	c.installed = err == nil
+	c.client = c.desktop.findClient(c.selected)
+	c.message = ""
 	if err != nil && !os.IsNotExist(err) {
-		t.show()
-		showMessage(t.window, err.Error())
+		c.message = err.Error()
+	}
+}
+
+func (t *installer) selectClient(index int) *desktopConnection {
+	c := &t.clients[index]
+	if c != t.current {
+		t.current = c
+		t.applyDataBar(false)
 	}
 	t.render()
+	return c
+}
+
+func (t *installer) toggleClient(c *desktopConnection) {
+	c.checked = !c.checked
+	if c.running {
+		c.enabled.Store(c.checked && c.installed)
+		c.refresh()
+	}
+	var mask uint32
+	for i := range t.clients {
+		if t.clients[i].checked {
+			mask |= 1 << i
+		}
+	}
+	t.render()
+	if !writeSetting("DesktopClientMask", mask) {
+		showMessage(t.window, tr("无法保存客户端设置，仅本次生效。"))
+	}
 }
 
 func (t *installer) render() {
 	if t.picking != 0 {
 		return
 	}
-	path := t.client
+	enable, send := user.NewProc("EnableWindow"), user.NewProc("SendMessageW")
+	for i := range t.clients {
+		c := &t.clients[i]
+		var checked, canAct, canRemove uintptr
+		if c.checked {
+			checked = 1
+			if c.client != "" || c.running {
+				canAct = 1
+			}
+		}
+		state, action := "尚未安装", "安装"
+		if c.installed {
+			canRemove = 1
+			state, action = "已安装", "打开"
+			if c.running {
+				switch {
+				case !c.enabled.Load():
+					state, action = "已隐藏", "显示"
+				case c.mounted > 0:
+					state, action = "已接入", "隐藏"
+				default:
+					state, action = "等待连接", "隐藏"
+				}
+			}
+		}
+		if !c.checked {
+			state = "未启用"
+		}
+		send.Call(c.check, 0xf1, checked, 0) // BM_SETCHECK
+		setText(c.status, tr(state))
+		setText(c.action, tr(action))
+		enable.Call(c.action, canAct)
+		enable.Call(c.remove, canRemove)
+	}
+	c := t.current
+	path := c.client
 	if path == "" {
 		path = tr("未找到客户端，请手动选择")
 	}
-	install, open, remove := "安装", "打开", "卸载"
-	if t.desktop.kind == "codex" {
-		install, open, remove = "安装到 Codex", "打开 Codex", "从 Codex 卸载"
-	}
-	status, hint, action := "尚未安装", "安装后，从开始菜单的「Codex (PawPeek)」打开客户端。", install
-	if t.installed {
-		status, hint, action = "已安装", "请先退出原客户端，再从开始菜单「Codex (PawPeek)」启动。", open
-		if t.client == "" {
+	status, hint := "尚未安装", "安装后，从开始菜单的「Codex (PawPeek)」打开客户端。"
+	switch {
+	case !c.checked:
+		status, hint = "未启用", "勾选上方的客户端以接入，取消勾选不会关闭客户端。"
+	case c.installed && c.running:
+		status, hint = c.message, "可同时接入多个客户端。关闭此窗口不会中断连接。"
+		if c.mounted > 0 {
+			status = fmt.Sprintf(tr(status), c.mounted)
+		}
+		if !c.enabled.Load() {
+			status = "已隐藏"
+		} else if len(c.visibleBar.Load().fields) == 0 {
+			hint = "只显示 AI 娘。开启数据栏并勾选字段即可显示用量。"
+		}
+	case c.installed:
+		status, hint = "已安装", "请先退出原客户端，再从开始菜单「Codex (PawPeek)」启动。"
+		if c.client == "" {
 			hint = "客户端位置已失效，请卸载后重新选择。"
 		}
-		if t.running {
-			status, hint, action = t.message, "关闭此窗口不会中断连接。再次打开 PawPeek 即可管理。", "隐藏全部"
-			if !t.enabled.Load() {
-				status, action = "已隐藏全部", "显示全部"
-			} else if len(t.visibleBar.Load().fields) == 0 {
-				hint = "只显示 AI 娘。开启数据栏并勾选字段即可显示用量。"
-			}
-		}
-	} else if t.running {
+	case c.running:
 		status, hint = "已卸载", "数据栏和 AI 娘将移除，连接保留至客户端退出。"
-	} else if t.message != "" {
-		status = t.message
+	case c.message == "已卸载":
+		status = c.message
+	case c.message != "":
+		hint = c.message
 	}
+	status = c.desktop.name + " · " + desktopText(c.desktop.kind, status)
 	if t.applying {
-		status, hint = "正在准备更新…", "校验完成后将自动替换并重启 PawPeek。"
+		status, hint = tr("正在准备更新…"), "校验完成后将自动替换并重启 PawPeek。"
 		if t.permit != nil {
-			status, hint = "正在等待 Codex 正常退出", "如客户端已最小化到系统托盘，请从托盘退出。未退出将取消更新。"
+			status, hint = tr("正在等待所有客户端正常退出"), "如客户端已最小化到系统托盘，请从托盘退出。未退出将取消更新。"
 		}
 	} else if t.afterExit {
-		hint = "Codex 退出后将自动更新 PawPeek。点击「退出时更新」可更改选择。"
+		hint = "所有客户端退出后将自动更新 PawPeek。点击「退出时更新」可更改选择。"
 	}
 	setText(t.path, path)
-	setText(t.status, desktopText(t.desktop.kind, status))
-	setText(t.hint, desktopText(t.desktop.kind, hint))
-	setText(t.action, tr(action))
-	setText(t.remove, tr(remove))
-	if t.running {
-		user.NewProc("EnableWindow").Call(t.desktopPicker, 0)
-	} else {
-		user.NewProc("EnableWindow").Call(t.desktopPicker, 1)
-	}
-	if t.installed {
-		user.NewProc("ShowWindow").Call(t.remove, 5)
-	} else {
-		user.NewProc("ShowWindow").Call(t.remove, 0)
-	}
-	if t.installed || t.running {
+	setText(t.status, status)
+	setText(t.hint, desktopText(c.desktop.kind, hint))
+	if c.installed || c.running {
 		user.NewProc("ShowWindow").Call(t.choose, 0)
 	} else {
 		user.NewProc("ShowWindow").Call(t.choose, 5)
-	}
-	if t.client == "" && !t.running {
-		user.NewProc("EnableWindow").Call(t.action, 0)
-	} else {
-		user.NewProc("EnableWindow").Call(t.action, 1)
 	}
 }
 
@@ -810,9 +958,9 @@ func (t *installer) post(fn func()) {
 }
 
 func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr {
-	// MessageBox also dispatches messages. Do not attach a different client
-	// while the user is choosing whether to close the current one.
-	if (message == wmLaunch || message == wmLaunchOther || message == 0x111) && t.checking && t.pending != nil {
+	// MessageBox also dispatches launch messages. Freeze the set of clients
+	// until the user has decided whether to close them for an update.
+	if (message == wmLaunch || message == wmLaunchOther || message == 0x111) && (t.applying || (t.checking && t.pending != nil)) {
 		return 0
 	}
 	switch message {
@@ -831,21 +979,13 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			return 0
 		}
 		t.show()
-		if t.running {
-			if desktopApps[wparam] != t.desktop {
-				showMessage(window, tr("请先退出已接入的客户端，再切换应用。"))
-			}
-			return 0
-		}
-		t.load(int(wparam))
-		if t.installed {
-			t.start()
-		}
+		t.detect(&t.clients[wparam])
+		t.start(t.selectClient(int(wparam)))
 	case 0x113: // WM_TIMER
 		if wparam == updateTimer {
 			t.checkUpdates(false)
 		} else if wparam == exitTimer && t.permit != nil {
-			t.updateFailed(errors.New(desktopText(t.desktop.kind, "Codex 尚未退出，已取消本次重启。可以稍后重试。")))
+			t.updateFailed(errors.New(tr("仍有客户端尚未退出，已取消本次重启。可以稍后重试。")))
 		}
 	case 0x1a, 0x31a: // WM_SETTINGCHANGE, WM_THEMECHANGED
 		if t.window != 0 && t.theme == 0 {
@@ -877,68 +1017,72 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			}
 			return 0
 		}
+		c := t.current
 		switch id {
-		case actionID:
-			if t.client == "" && !t.running {
+		case desktopCheckID, desktopCheckID + 1, desktopCheckID + 2:
+			c = t.selectClient(int(id - desktopCheckID))
+			t.toggleClient(c)
+		case actionID, actionID + 1, actionID + 2:
+			c = t.selectClient(int(id - actionID))
+			if !c.checked || (c.client == "" && !c.running) {
 				break
 			}
-			if t.installed && t.running {
-				t.enabled.Store(!t.enabled.Load())
-				t.refreshSettings(true)
+			if c.installed && c.running {
+				c.enabled.Store(!c.enabled.Load())
+				c.refresh()
 				t.render()
-			} else if t.installed {
-				t.start()
-			} else if _, err := t.shortcut(true); err != nil {
+			} else if c.installed {
+				t.start(c)
+			} else if _, err := t.shortcut(c, true); err != nil {
 				showMessage(window, tr("无法安装，请检查开始菜单是否已有同名入口。")+"\n"+err.Error())
 			} else {
-				t.installed = true
-				if t.running {
-					t.enabled.Store(true)
+				c.installed = true
+				if c.running {
+					c.enabled.Store(true)
+					c.refresh()
 				}
 				t.render()
 			}
-		case uninstallID:
-			if t.installed {
+		case uninstallID, uninstallID + 1, uninstallID + 2:
+			c = t.selectClient(int(id - uninstallID))
+			if c.installed {
 				// Recheck ownership in case another program replaced the shortcut.
-				_, err := t.shortcut(false)
+				_, err := t.shortcut(c, false)
 				if err == nil {
-					err = os.Remove(t.shortcutPath())
+					err = os.Remove(t.shortcutPath(c))
 				}
 				if err != nil && !os.IsNotExist(err) {
 					showMessage(window, err.Error())
 					break
 				}
-				t.installed = false
-				t.enabled.Store(false)
-				if !t.running {
-					t.message = "已卸载"
-					t.selected, t.client = "", t.desktop.findClient("")
+				c.installed = false
+				c.enabled.Store(false)
+				c.refresh()
+				if !c.running {
+					c.message = "已卸载"
+					c.selected, c.client = "", c.desktop.findClient("")
 				}
 				t.render()
 			}
-		case desktopID:
-			if wparam>>16 != 1 || t.running { // CBN_SELCHANGE
-				break
-			}
-			index, _, _ := user.NewProc("SendMessageW").Call(t.desktopPicker, 0x147, 0, 0) // CB_GETCURSEL
-			if index < uintptr(len(desktopApps)) && desktopApps[index] != t.desktop {
-				t.load(int(index))
-			}
+		case desktopID, desktopID + 1, desktopID + 2:
+			index := int(id - desktopID)
+			t.detect(&t.clients[index])
+			t.selectClient(index)
 		case chooseID:
-			if t.installed || t.running {
+			if c.installed || c.running {
 				break
 			}
-			if path := chooseClient(window, t.desktop); path != "" {
-				client := t.desktop.findClient(path)
+			if path := chooseClient(window, c.desktop); path != "" {
+				client := c.desktop.findClient(path)
 				if client == "" {
 					message := tr("请选择 Microsoft Store、Program Files 或用户 Programs 目录中的 Codex.exe 或 ChatGPT.exe。")
-					if t.desktop.kind != "codex" {
-						message = fmt.Sprintf(tr("请选择 Program Files 或用户 Programs 下已安装的 %s。"), t.desktop.name+".exe")
+					if c.desktop.kind != "codex" {
+						message = fmt.Sprintf(tr("请选择 Program Files 或用户 Programs 下已安装的 %s。"), c.desktop.name+".exe")
 					}
 					showMessage(window, message)
 					break
 				}
-				t.client, t.selected = client, client
+				c.client, c.selected = client, client
 				t.render()
 			}
 		case languageID:
@@ -986,14 +1130,23 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		case resetID:
 			t.bar.Fields = defaultFields
 			t.applyDataBar(true)
-		case restoreArtID:
-			t.setDroolMask(0)
+		case liveActorsID, droolActorsID:
+			t.editingDrool = id == droolActorsID
+			t.updateEffectButtons()
+			t.refreshSettings(false)
+		case resetEffectsID:
+			if t.editingDrool {
+				t.setDroolMask(0)
+			} else {
+				t.setLiveDisabledMask(0)
+			}
 		case liveToggleID:
 			value := uint32(0)
 			if !t.live2D.Load() {
 				value = 1
 			}
 			t.live2D.Store(value != 0)
+			t.updateEffectButtons()
 			t.refreshSettings(true)
 			if !writeSetting("Live2D", value) {
 				showMessage(window, tr("无法保存 Live2D 设置，仅本次生效。"))
@@ -1052,8 +1205,13 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 			}
 			user.NewProc("PostMessageW").Call(window, 0x10, 0, 0)
 		default:
-			if id >= droolID && id < droolID+uintptr(len(companionNames)) {
-				t.setDroolMask(t.droolMask ^ (1 << (id - droolID)))
+			if id >= effectID && id < effectID+uintptr(len(t.effectButtons)) {
+				bit := id - effectID
+				if !t.editingDrool {
+					t.setLiveDisabledMask(t.liveDisabledMask.Load() ^ (1 << bit))
+				} else if bit < uintptr(len(companionNames)) {
+					t.setDroolMask(t.droolMask ^ (1 << bit))
+				}
 			} else if id >= fieldID && id < fieldID+uintptr(len(t.fieldRows)) {
 				field := &t.bar.Fields[id-fieldID]
 				field.Hidden = !field.Hidden
@@ -1065,7 +1223,7 @@ func (t *installer) windowProc(window, message, wparam, lparam uintptr) uintptr 
 		}
 	case 0x10: // WM_CLOSE
 		t.showPicker(0)
-		if t.running || t.manualUpdate {
+		if t.anyRunning() || t.manualUpdate {
 			user.NewProc("ShowWindow").Call(window, 0)
 		} else {
 			user.NewProc("PostQuitMessage").Call(0)
@@ -1118,18 +1276,25 @@ func (t *installer) drawButton(item uintptr) {
 	if t.drag != nil && row >= 0 && row == t.drag.to {
 		bg, fg = 0xd14f6b, 0xffffff
 	}
-	if bit := int(button.id) - droolID; bit >= 0 && bit < len(companionNames) && t.droolMask&(1<<bit) != 0 {
+	if bit := int(button.id) - effectID; bit >= 0 && bit < len(t.effectButtons) && t.effectSelected(bit) {
+		bg, fg = 0xd14f6b, 0xffffff
+	}
+	if index := int(button.id) - desktopID; index >= 0 && index < len(t.clients) && t.current == &t.clients[index] {
 		bg, fg = 0xd14f6b, 0xffffff
 	}
 	switch button.id {
-	case actionID, systemID + t.theme, hoverID + t.popupTrigger.Load(), classicID + t.companionGroup, doujieID + t.doubaoStyle:
+	case liveActorsID, droolActorsID:
+		if (button.id == droolActorsID) == t.editingDrool {
+			bg, fg = 0xd14f6b, 0xffffff
+		}
+	case actionID, actionID + 1, actionID + 2, systemID + t.theme, hoverID + t.popupTrigger.Load(), classicID + t.companionGroup, doujieID + t.doubaoStyle:
 		bg, fg = 0xd14f6b, 0xffffff
 	case showLabelID, boldID, rangeID, fixedID:
 		if button.id == showLabelID && !style.HideLabel || button.id == boldID && !style.Regular ||
 			button.id == rangeID && !style.Fixed || button.id == fixedID && style.Fixed {
 			bg, fg = 0xd14f6b, 0xffffff
 		}
-	case uninstallID:
+	case uninstallID, uninstallID + 1, uninstallID + 2:
 		bg, fg = 0xededff, 0x3030bb
 		if dark {
 			bg, fg = 0x322d51, 0xbebaff
@@ -1244,7 +1409,7 @@ func (t *installer) drawButton(item uintptr) {
 		if _, customized := bar.Styles[field.Key]; customized {
 			field.example = "已自定义"
 		}
-		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden || !t.desktop.supports(field.Key))
+		drawFieldMarks(dc, bg, fg, uintptr(r.right), uintptr(r.bottom), field.Hidden || !t.current.desktop.supports(field.Key))
 		label.left, label.right = r.bottom*3/2, r.right-r.bottom*3/2
 		user.NewProc("DrawTextW").Call(dc, uintptr(unsafe.Pointer(wide(tr(field.example)))), ^uintptr(0), uintptr(unsafe.Pointer(&label)), 0x26)
 		align = 0x24
@@ -1270,56 +1435,44 @@ func drawPreview(dc, bg uintptr, thumb *image.RGBA, size image.Point, cx, cy int
 		0, 0, 0, uintptr(h), uintptr(unsafe.Pointer(&frame.Pix[0])), uintptr(unsafe.Pointer(&header)), 0)
 }
 
-func (t *installer) start() {
-	client := t.desktop.findClient(t.selected)
+func (t *installer) start(c *desktopConnection) {
+	if !c.checked || !c.installed || c.running || t.applying || (t.checking && t.pending != nil) {
+		return
+	}
+	client := c.desktop.findClient(c.selected)
 	if client == "" {
-		t.client = ""
+		c.client = ""
 		t.render()
 		t.show()
 		return
 	}
-	t.client, t.running, t.message = client, true, "正在打开 Codex…"
-	t.enabled.Store(true)
+	c.client, c.running, c.message, c.mounted = client, true, "正在打开 Codex…", 0
+	c.enabled.Store(true)
 	t.render()
 	go func() {
-		err := t.runClient(client, func(status string) {
+		err := t.runClient(c, client, func(status string, mounted int) {
 			t.post(func() {
-				if t.installed && t.enabled.Load() && status != "" {
-					t.message = status
+				if status != "" {
+					c.message, c.mounted = status, mounted
 					t.render()
 				}
 			})
 		})
 		t.post(func() {
-			t.running = false
-			t.closeRequested.Store(false)
-			if t.applying && t.permit == nil {
-				return // The client exited during preparation. Restart PawPeek only.
+			c.running, c.mounted = false, 0
+			c.enabled.Store(false)
+			c.closeRequested.Store(false)
+			if !c.installed {
+				c.message = "已卸载"
+				c.selected, c.client = "", c.desktop.findClient("")
 			}
-			if t.permit != nil {
-				if err != nil {
-					t.updateFailed(err)
-				} else {
-					t.restart("reconnect")
-				}
+			if t.clientExitedForUpdate(err) {
 				return
 			}
-			if t.afterExit {
-				t.afterExit = false
-				if err == nil {
-					t.applyUpdate(false)
-					return
-				}
-				setText(t.update, tr("重启并更新"))
-			}
-			if !t.installed {
-				t.message = "已卸载"
-				t.selected, t.client = "", t.desktop.findClient("")
-			}
 			t.render()
-			if err != nil && t.installed {
+			if err != nil && c.installed && c.checked {
 				t.show()
-				showMessage(t.window, err.Error())
+				showMessage(t.window, c.desktop.name+"\n"+err.Error())
 			} else {
 				t.quitIfIdle()
 			}
@@ -1327,8 +1480,17 @@ func (t *installer) start() {
 	}()
 }
 
+func (t *installer) anyRunning() bool {
+	for i := range t.clients {
+		if t.clients[i].running {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *installer) quitIfIdle() {
-	if !t.running && !t.manualUpdate {
+	if !t.anyRunning() && !t.manualUpdate {
 		if visible, _, _ := user.NewProc("IsWindowVisible").Call(t.window); visible == 0 {
 			user.NewProc("PostQuitMessage").Call(0)
 		}

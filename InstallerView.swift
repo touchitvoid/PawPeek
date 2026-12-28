@@ -29,7 +29,11 @@ struct InstallerView: View {
                         Text("PawPeek").font(.system(size: 21, weight: .bold, design: .rounded))
                         Text("v" + updates.version).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(tr("趴趴喵 · 用量栏")).foregroundStyle(.secondary)
+                    Picker(tr("用量预览"), selection: Binding(get: { controller.desktop }, set: controller.selectDesktop)) {
+                        ForEach(DesktopClient.allCases, id: \.self) { client in Text(client.name).tag(client) }
+                    }
+                    .controlSize(.small).fixedSize()
+                    .help(tr("仅切换预览，不影响已接入的客户端。"))
                 }
                 Spacer()
                 if let download = updates.download {
@@ -45,7 +49,7 @@ struct InstallerView: View {
                             } else {
                                 arrow
                             }
-                            Text(updates.title).frame(minWidth: 48)
+                            Text(updates.title).frame(minWidth: 60)
                         }
                         .font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 6).padding(.vertical, 5)
@@ -129,7 +133,7 @@ struct InstallerView: View {
                     Text(tr("点击显示")).tag(PopupTrigger.click)
                 }
                 .labelsHidden().pickerStyle(.segmented)
-                .disabled(controller.busy || controller.displayMeter.visible.isEmpty)
+                .disabled(controller.busy || controller.meter.visible.isEmpty)
             }
             .padding(.bottom, 10)
 
@@ -140,7 +144,7 @@ struct InstallerView: View {
                 Button { showingCompanions = true } label: {
                     HStack(spacing: 12) {
                         Text(selectionTitle).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-                        Text(tr("预览与选择…")).foregroundStyle(accent)
+                        Text(tr("预览与选择…")).foregroundStyle(accent).fixedSize()
                     }
                 }
                 .disabled(controller.busy)
@@ -150,47 +154,30 @@ struct InstallerView: View {
             }
             .padding(.bottom, 18)
 
-            HStack(spacing: 10) {
-                if let url = controller.clientURL {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                        .resizable().frame(width: 36, height: 36)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Picker(tr("客户端"), selection: Binding(get: { controller.desktop }, set: controller.selectDesktop)) {
-                        ForEach(DesktopClient.allCases, id: \.self) { client in
-                            Text(client.name).tag(client)
-                        }
-                    }
-                    .labelsHidden().pickerStyle(.menu).fixedSize()
-                    .disabled(controller.busy || controller.attachedPID != nil)
-                    .help(controller.attachedPID == nil ? tr("客户端") : tr("请先退出已接入的客户端，再切换应用。"))
-                    Text(controller.clientURL?.path ?? tr("未检测到客户端"))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer()
-                HStack(spacing: 5) {
-                    Circle().fill(controller.installed ? (controller.loginReady ? green : .orange) : .secondary).frame(width: 7, height: 7)
-                    Text(controller.installed ? (controller.loginReady ? tr("已安装") : tr("待授权")) : tr("未安装"))
-                }
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            }
-            Text(controller.detail)
-                .font(.system(size: 12)).lineSpacing(3).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                .padding(.top, 6).padding(.bottom, 12)
-
-            HStack(spacing: 12) {
+            Divider()
+            HStack(spacing: 8) {
+                Text(tr("接入客户端（可多选）")).font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
                 if controller.installed {
-                    Button(tr("卸载"), role: .destructive, action: controller.uninstall)
-                        .buttonStyle(InstallerButton(color: .red, filled: false))
-                        .modifier(InstallerFocus(color: .red))
-                        .frame(width: 88)
+                    Button(tr("卸载"), role: .destructive) { controller.setInstalled(false) }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary).font(.caption)
+                        .disabled(controller.busy)
+                } else {
+                    Button(tr("安装")) { controller.setInstalled(true) }
+                        .disabled(controller.busy || controller.selectedClients.isEmpty)
                 }
-                Button(controller.actionTitle, action: controller.performAction)
-                    .buttonStyle(InstallerButton(color: violet, filled: true))
-                    .modifier(InstallerFocus(color: accent))
             }
-            .disabled(controller.busy)
+            .padding(.top, 12).padding(.bottom, 4)
+            ForEach(controller.connections) { connection in
+                DesktopRow(controller: controller, connection: connection, violet: violet, accent: accent, green: green)
+                    .padding(.vertical, 6)
+            }
+            if !controller.notice.isEmpty {
+                Text(tr(controller.notice)).font(.caption).foregroundStyle(.secondary).padding(.top, 5)
+            }
+            Text(tr(controller.installed ? "取消勾选不会关闭客户端。关闭此窗口不会中断连接。" : "安装后会添加一个登录项。从 Dock 打开已勾选的客户端时，它会自动重开一次。"))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
         }
         .padding(.horizontal, 28).padding(.top, 10).padding(.bottom, 26)
         .frame(width: 484)
@@ -278,6 +265,53 @@ struct InstallerView: View {
             }
         }
         .font(.system(size: size, weight: .medium)).minimumScaleFactor(0.8).frame(minHeight: 14)
+    }
+}
+
+private struct DesktopRow: View {
+    @ObservedObject var controller: Controller
+    @ObservedObject var connection: DesktopConnection
+    let violet, accent, green: Color
+
+    var body: some View {
+        let desktop = connection.id
+        let installed = controller.installedClients.contains(desktop)
+        let active = installed && connection.bridge != nil && connection.enabled
+        let title = controller.actionTitle(for: connection)
+        let detail = controller.detail(for: connection)
+        HStack(spacing: 10) {
+            Toggle(desktop.name, isOn: Binding(
+                get: { controller.selectedClients.contains(desktop) },
+                set: { controller.selectClient(connection, enabled: $0) }
+            ))
+            .toggleStyle(.checkbox).labelsHidden()
+            if let url = connection.url {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                    .resizable().frame(width: 34, height: 34).help(url.path)
+            } else {
+                Image(systemName: "app.dashed").font(.system(size: 25))
+                    .foregroundStyle(.secondary).frame(width: 34, height: 34)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(desktop.name).font(.system(size: 14, weight: .medium))
+                HStack(spacing: 5) {
+                    Circle().fill(active && connection.connectedWindows > 0 ? green :
+                        (installed && (!controller.loginReady || connection.launching || active) ? .orange : .secondary))
+                        .frame(width: 6, height: 6)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(detail)
+                }
+            }
+            Spacer(minLength: 0)
+            if installed {
+                Button(title) { controller.performAction(connection) }
+                    .buttonStyle(InstallerButton(color: active ? accent : violet, filled: !active))
+                    .modifier(InstallerFocus(color: accent))
+                    .frame(width: 154)
+                    .accessibilityLabel(title + " · " + desktop.name)
+            }
+        }
+        .frame(minHeight: 40)
+        .disabled(controller.busy || connection.launching)
     }
 }
 
@@ -698,6 +732,12 @@ private struct CompanionChooser: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4)
+        let liveNames = companionNames + [DoubaoStyle.seed.title]
+        // Fit whole preview rows above the two grids. Each row includes 10 pt of spacing.
+        let room = max(86, (NSScreen.main?.visibleFrame.height ?? 720) - 464)
+        let rows = min(CompanionGroup.allCases.count, Int(room / 74))
+        let rowHeight = min(86, (room / CGFloat(rows)).rounded(.down))
         VStack(spacing: 10) {
             HStack {
                 CompanionIcon()
@@ -711,10 +751,13 @@ private struct CompanionChooser: View {
             }
             .padding(.bottom, 5)
 
-            ScrollView {
-                groupButtons.padding(2)
+            ScrollViewReader { reader in
+                ScrollView {
+                    groupButtons(height: rowHeight - 10).padding(2)
+                }
+                .onAppear { reader.scrollTo(controller.companionGroup) }
             }
-            .frame(height: min(338, max(150, (NSScreen.main?.visibleFrame.height ?? 720) - 340)))
+            .frame(height: rowHeight * CGFloat(rows) - 6)
 
             HStack {
                 Text(tr("AI 娘大小")).font(.system(size: 13, weight: .medium))
@@ -746,12 +789,40 @@ private struct CompanionChooser: View {
 
             Divider()
             HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tr("角色动画")).font(.system(size: 13, weight: .medium))
+                    Text(controller.live2D ? tr("未勾选的角色显示静态原画") : "Live2D · " + tr("已关闭"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(tr("全选")) { controller.liveDisabledMask = 0 }
+                    .disabled(!controller.live2D || controller.liveDisabledMask == 0)
+            }
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(liveNames.indices, id: \.self) { index in
+                    let bit = 1 << index
+                    let name = index == 8 ? DoubaoStyle.doujie.title : liveNames[index]
+                    Toggle(name, isOn: Binding(
+                        get: { controller.liveDisabledMask & bit == 0 },
+                        set: { selected in
+                            if selected { controller.liveDisabledMask &= ~bit }
+                            else { controller.liveDisabledMask |= bit }
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .accessibilityLabel("Live2D · " + name)
+                }
+            }
+            .disabled(!controller.live2D)
+
+            Divider()
+            HStack {
                 Text(tr("流口水（可多选）")).font(.system(size: 13, weight: .medium))
                 Spacer()
                 Button(tr("恢复原画")) { controller.droolMask = 0 }
                     .disabled(controller.droolMask == 0)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(companionNames.indices, id: \.self) { index in
                     let bit = 1 << index
                     Toggle(companionNames[index], isOn: Binding(
@@ -769,7 +840,7 @@ private struct CompanionChooser: View {
         .onExitCommand { dismiss() }
     }
 
-    private var groupButtons: some View {
+    private func groupButtons(height: CGFloat) -> some View {
         VStack(spacing: 10) {
             ForEach(CompanionGroup.allCases, id: \.self) { group in
                 let selected = group == controller.companionGroup
@@ -788,13 +859,14 @@ private struct CompanionChooser: View {
                                          scale: controller.companionScale, maxWidth: 272)
                             .frame(maxWidth: .infinity).accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 14).frame(height: 76)
+                    .padding(.horizontal, 14).frame(height: height)
                     .background(selected ? accent.opacity(0.1) : Color(nsColor: .controlBackgroundColor), in: InstallerFocus.shape)
                     .overlay(InstallerFocus.shape.stroke(selected ? accent : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 1))
                 }
                 .buttonStyle(.plain)
                 .modifier(InstallerFocus(color: accent))
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .id(group)
             }
         }
     }
@@ -808,6 +880,7 @@ private struct InstallerButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 14, weight: .semibold))
             .lineLimit(1).minimumScaleFactor(0.8)
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 40)
             .foregroundStyle(filled ? Color.white : color)
             .background(color.opacity(filled ? 1 : 0.09), in: InstallerFocus.shape)

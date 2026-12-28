@@ -32,8 +32,8 @@ func programsPath() (string, error) {
 	return syscall.UTF16ToString(dir[:]), nil
 }
 
-func (t *installer) shortcutPath() string {
-	return filepath.Join(t.programs, t.desktop.name+" (PawPeek).lnk")
+func (t *installer) shortcutPath(c *desktopConnection) string {
+	return filepath.Join(t.programs, c.desktop.name+" (PawPeek).lnk")
 }
 
 func (app desktopApp) launchArg() string {
@@ -41,11 +41,11 @@ func (app desktopApp) launchArg() string {
 }
 
 // The shortcut is the only installation state. An empty selection follows client upgrades.
-func (t *installer) shortcut(create bool) (string, error) {
-	path := t.shortcutPath()
-	launchArg := t.desktop.launchArg()
+func (t *installer) shortcut(c *desktopConnection, create bool) (string, error) {
+	path := t.shortcutPath(c)
+	launchArg := c.desktop.launchArg()
 	// Keep the original Codex ownership marker across language changes and upgrades.
-	linkDescription := "使用 PawPeek 打开 " + t.desktop.name
+	linkDescription := "使用 PawPeek 打开 " + c.desktop.name
 	clsid := syscall.GUID{Data1: 0x00021401, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 	iidLink := syscall.GUID{Data1: 0x000214f9, Data4: clsid.Data4}
 	iidFile := syscall.GUID{Data1: 0x0000010b, Data4: clsid.Data4}
@@ -66,8 +66,8 @@ func (t *installer) shortcut(create bool) (string, error) {
 	}
 	if create {
 		args := launchArg
-		if t.selected != "" {
-			args += ` "` + t.selected + `"`
+		if c.selected != "" {
+			args += ` "` + c.selected + `"`
 		}
 		// Save to a private directory, then move without replacing any existing entry.
 		dir, err := os.MkdirTemp(filepath.Dir(path), ".pawpeek-")
@@ -83,7 +83,7 @@ func (t *installer) shortcut(create bool) (string, error) {
 			!file.call(6, uintptr(unsafe.Pointer(wide(temp))), 1) { // IPersistFile.Save
 			return "", errors.New(tr("无法创建开始菜单快捷方式。"))
 		}
-		return t.selected, syscall.MoveFile(wide(temp), wide(path))
+		return c.selected, syscall.MoveFile(wide(temp), wide(path))
 	}
 	info, err := os.Lstat(path)
 	if err != nil {

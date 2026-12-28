@@ -43,18 +43,19 @@ type meterPage struct {
 }
 
 type pipeBridge struct {
-	installer *installer
-	kind      string
-	sequence  int
-	commands  chan []byte
-	replies   chan cdpReply
-	done      <-chan struct{}
-	pages     map[string]*meterPage
+	installer  *installer
+	connection *desktopConnection
+	kind       string
+	sequence   int
+	commands   chan []byte
+	replies    chan cdpReply
+	done       <-chan struct{}
+	pages      map[string]*meterPage
 }
 
-func (t *installer) runClient(executable string, status func(string)) error {
+func (t *installer) runClient(c *desktopConnection, executable string, status func(string, int)) error {
 	kind := desktopKind(executable)
-	if kind == "" || !filepath.IsAbs(executable) || len(filepath.VolumeName(executable)) != 2 || !strings.EqualFold(filepath.Ext(executable), ".exe") {
+	if kind == "" || kind != c.desktop.kind || !filepath.IsAbs(executable) || len(filepath.VolumeName(executable)) != 2 || !strings.EqualFold(filepath.Ext(executable), ".exe") {
 		return errors.New(tr("未检测到客户端"))
 	}
 	input, commands, err := os.Pipe()
@@ -86,9 +87,10 @@ func (t *installer) runClient(executable string, status func(string)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b := &pipeBridge{
-		installer: t,
-		kind:      kind,
-		commands:  make(chan []byte), replies: make(chan cdpReply),
+		installer:  t,
+		connection: c,
+		kind:       kind,
+		commands:   make(chan []byte), replies: make(chan cdpReply),
 		done: ctx.Done(), pages: make(map[string]*meterPage),
 	}
 	exited := make(chan error, 1)
@@ -108,10 +110,10 @@ func (t *installer) runClient(executable string, status func(string)) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	connected := false
-	previous := ""
+	previous, previousCount := "", 0
 	for {
-		message := ""
-		if t.enabled.Load() {
+		message, mounted := "", 0
+		if c.enabled.Load() {
 			count, ok := b.refresh(t.home)
 			switch {
 			case !ok:
@@ -119,7 +121,7 @@ func (t *installer) runClient(executable string, status func(string)) error {
 			case count == 0:
 				message = "等待本地 Codex 对话"
 			default:
-				message = fmt.Sprintf(tr("已内嵌到 %d 个对话窗口"), count)
+				message, mounted = "已内嵌到 %d 个对话窗口", count
 			}
 			connected = connected || ok
 		} else {
@@ -127,11 +129,11 @@ func (t *installer) runClient(executable string, status func(string)) error {
 				b.detach(id)
 			}
 		}
-		if message != previous && ctx.Err() == nil {
-			status(message)
-			previous = message
+		if (message != previous || mounted != previousCount) && ctx.Err() == nil {
+			status(message, mounted)
+			previous, previousCount = message, mounted
 		}
-		if connected && t.closeRequested.Swap(false) && openErr == nil && ctx.Err() == nil {
+		if connected && c.closeRequested.Swap(false) && c.enabled.Load() && openErr == nil && ctx.Err() == nil {
 			if result, err := syscall.WaitForSingleObject(child, 0); err == nil && result == syscall.WAIT_TIMEOUT {
 				requestClientClose(pid)
 			}
@@ -142,14 +144,14 @@ func (t *installer) runClient(executable string, status func(string)) error {
 			select {
 			case waitErr = <-exited:
 			case <-time.After(time.Second):
-				status("调试管道已断开，等待客户端退出")
+				status("调试管道已断开，等待客户端退出", 0)
 				waitErr = <-exited
 			}
-			if !connected && t.enabled.Load() {
+			if !connected && c.enabled.Load() {
 				return errors.New(desktopText(kind, "未能接入，请先完全退出已打开的 Codex，再重新启动"))
 			}
 			return waitErr
-		case <-t.settingsChanged:
+		case <-c.settingsChanged:
 		case <-ticker.C:
 		}
 	}
@@ -338,7 +340,7 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 		if b.installer.popupTrigger.Load() == clickID-hoverID {
 			trigger = "click"
 		}
-		bar := b.installer.visibleBar.Load()
+		bar := b.connection.visibleBar.Load()
 		var data any
 		if len(bar.fields) > 0 && page.key != "" {
 			switch b.kind {
@@ -350,7 +352,7 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 		}
 		args, err := json.Marshal([]any{page.key, data, update,
 			b.installer.appearance.Load(), trigger, b.installer.companions.Load(), bar.fields, bar.styles,
-			b.installer.companionScale.Load(), currentLanguage(), b.installer.live2D.Load()})
+			b.installer.companionScale.Load(), currentLanguage(), b.installer.live2D.Load(), b.installer.liveDisabledMask.Load()})
 		var state struct {
 			Key     *string
 			Mounted bool
@@ -363,7 +365,7 @@ func (b *pipeBridge) updatePage(page *meterPage, home string) (mounted, ok bool)
 			t := b.installer
 			t.post(func() {
 				// Another window or the installer may have started a check since refresh.
-				if t.enabled.Load() && t.updates.Load() == update {
+				if b.connection.enabled.Load() && t.updates.Load() == update {
 					t.checkUpdates(true)
 				}
 			})
@@ -390,6 +392,9 @@ func (b *pipeBridge) refresh(home string) (int, bool) {
 	count := 0
 	live := make(map[string]bool)
 	for _, target := range result.TargetInfos {
+		if !b.connection.enabled.Load() {
+			break
+		}
 		id := target.TargetID
 		prefix := b.pagePrefix(target.URL)
 		if id == "" || target.Type != "page" || target.Subtype != "" || prefix == "" {
@@ -407,6 +412,10 @@ func (b *pipeBridge) refresh(home string) (int, bool) {
 		if page == nil {
 			b.detach(id)
 			continue
+		}
+		if !b.connection.enabled.Load() {
+			b.detach(id)
+			break
 		}
 		if mounted, ok := b.updatePage(page, home); !ok {
 			b.detach(id)

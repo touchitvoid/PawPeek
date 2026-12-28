@@ -32,7 +32,8 @@ type desktopApp struct {
 	kind, name, publisher string
 }
 
-// The settings window remembers only this index. Each shortcut owns its own selection.
+// Keep this order stable for DesktopClientMask and the legacy DesktopClient index.
+// Each shortcut stores its own executable selection.
 var desktopApps = [...]desktopApp{
 	{"codex", "Codex", ""},
 	{"deepseek", "DeepSeek Harness", "Hangzhou DeepSeek Artificial Intelligence Co., Ltd."},
@@ -47,6 +48,30 @@ func desktopText(kind, key string) string {
 		}
 	}
 	return text
+}
+
+// A normal shortcut has one flag and an optional path. A verified update can
+// restore several clients with one flag each. Paths are read from owned links.
+func launchClients(args []string) []int {
+	var launches []int
+	var seen [len(desktopApps)]bool
+	for _, arg := range args {
+		matched := false
+		for i, app := range desktopApps {
+			if arg == app.launchArg() {
+				if !seen[i] {
+					launches = append(launches, i)
+					seen[i] = true
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			break
+		}
+	}
+	return launches
 }
 
 func main() {
@@ -73,6 +98,7 @@ func main() {
 			!strings.Contains(pulseScript, "function deepSeekHarness(") ||
 			!strings.Contains(pulseScript, "function antigravity(") ||
 			!strings.Contains(pulseScript, "class PulseHistory") ||
+			!strings.Contains(pulseScript, "function liveActorMask(") ||
 			!strings.Contains(pulseScript, "function liveCompanions(") ||
 			!strings.Contains(pulseScript, "function dragonRig(") ||
 			!strings.Contains(pulseScript, "function dragonCut(") ||
@@ -86,15 +112,7 @@ func main() {
 	}
 
 	runtime.LockOSThread()
-	launch := -1
-	if len(os.Args) > 1 {
-		for index, app := range desktopApps {
-			if os.Args[1] == app.launchArg() {
-				launch = index
-				break
-			}
-		}
-	}
+	launches := launchClients(os.Args[1:])
 	name, _ := syscall.UTF16PtrFromString(`Local\io.github.touchitvoid.PawPeek`)
 	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if mutex == 0 {
@@ -109,7 +127,7 @@ func main() {
 			if window != 0 {
 				user.NewProc("ShowWindowAsync").Call(window, 9) // SW_RESTORE
 				user.NewProc("SetForegroundWindow").Call(window)
-				if launch >= 0 {
+				for _, launch := range launches {
 					// Older installers treat every wmLaunch as a request to open Codex.
 					message := uintptr(wmLaunch)
 					if launch != 0 {
@@ -134,7 +152,7 @@ func main() {
 		}
 		home = filepath.Join(dir, ".codex")
 	}
-	if err := runInstaller(home, launch); err != nil {
+	if err := runInstaller(home, launches); err != nil {
 		showMessage(0, err.Error())
 	}
 }

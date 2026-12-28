@@ -27,11 +27,16 @@ Install Codex with local session support, then download PawPeek from [GitHub Rel
 
 PawPeek follows your system language by default. It supports English, Simplified Chinese, Traditional Chinese, Japanese, and Korean, with English as the fallback. On macOS and Windows, changing **Language** in PawPeek updates both the settings window and the usage bar.
 
-### Other desktop apps (source builds)
+### Multiple apps and per-companion animation (source builds)
 
-The v0.0.15 downloads support Codex only. Build from this source to select [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) or Antigravity in PawPeek. Quit the connected app before switching. On macOS, automatic connection applies only to the selected app. Windows creates a separate Start menu shortcut for each app.
+The v0.0.15 downloads support Codex only. With a build from the current source, one copy of PawPeek can connect to Codex, [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), and Antigravity (AGY) at the same time. Only Codex is checked on first use. Check any other apps you want in the settings window. Switching the usage preview leaves connections intact. Unchecking an app keeps it running.
+
+- **macOS** — All selected apps share one PawPeek login item. If an app is already running when you first connect it, restart just that app or let PawPeek connect the next time you launch it.
+- **Windows** — Install a separate Start menu shortcut for each selected app. Launch each app from its shortcut. Other apps can keep running.
 
 DeepSeek Harness can show total tokens, recent input, context usage, cache hit rate and turns. Antigravity shows the context percentage and turn count reported by the page. Unavailable metrics stay hidden. If none are available, the companions stay above the input box.
+
+Under **Companions**, turn on **Live2D** and choose which of the 12 designs to animate. Doujie and Seed have separate checkboxes. Unchecked designs use the original still artwork. Turning off Live2D preserves your choices. You can set the drooling expression separately.
 
 ## Make it yours
 
@@ -48,7 +53,7 @@ DeepSeek Harness can show total tokens, recent input, context usage, cache hit r
 
 ## Privacy, updates, and removal
 
-PawPeek accesses the selected app’s conversation page through a private debugging pipe and leaves app files unchanged. For Codex, it reads session logs from `CODEX_HOME` (default `~/.codex`). For DeepSeek Harness, it reads the current session’s usage cache under `DSH_HOME` (default `~/.dsh`). Antigravity metrics come solely from the page. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
+PawPeek accesses each selected app’s conversation page through a private debugging pipe and leaves app files unchanged. For Codex, it reads session logs from `CODEX_HOME` (default `~/.codex`). For DeepSeek Harness, it reads the current session’s usage cache under `DSH_HOME` (default `~/.dsh`). Antigravity metrics come solely from the page. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
 
 PawPeek checks GitHub for updates without sending conversations, keys, or usage data. Click **Check for updates** to check manually. Wait for tasks to finish before restarting.
 

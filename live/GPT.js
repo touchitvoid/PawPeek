@@ -9,7 +9,7 @@ function dragonCut(classic) {
 }
 
 // The reference drawing uses a 276 x 274 viewport at (200, -34).
-function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
+function dragonRig(doc, art, drool, classic, cut, alwaysDrool, compact = false) {
   const W = 276, H = 274, headroom = 26;
   let nextBlink = 1.6;
   const {sin, cos, PI, abs} = Math;
@@ -283,7 +283,9 @@ function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
         u = x - eye.x,
         v = y - eye.y + 0.17 * u;
       const iris = smooth((19 - abs(u)) / 8) * smooth((13 + v) / 9) * smooth((15 - v) / 6);
-      mesh.push({x, y, side, wing, head, bang, curl, iris, pendant, cheek, mouth, paw});
+      // Anchor the horns and jewelry where they meet a frozen neighbor.
+      const pin = compact ? Math.max(smooth((abs(x - 338) - 40) / 32), 0.75 * smooth((80 - y) / 48)) : 0;
+      mesh.push({x, y, side, wing, head, bang, curl, iris, pendant, cheek, mouth, paw, pin});
     }
   function warp(pixels, dx, dy, angle, gazeX, gazeY, flap, hair, breathe, resting, snuggle, fixedMouth) {
     const ca = cos(angle),
@@ -318,6 +320,10 @@ function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
         iris * gazeY +
         paw * 1.5 * snuggle -
         0.5;
+      if (n.pin) {
+        mapX[i] += (x - 200.5 - mapX[i]) * n.pin;
+        mapY[i] += (y + 33.5 - mapY[i]) * n.pin;
+      }
     }
     // Bilinear sampling in premultiplied alpha avoids dark fringes along the white hair.
     const target = frame.data;
@@ -396,8 +402,8 @@ function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
   );
   const zed = path('M-3 -4 Q0 -4.6 3.3 -4 L-3.2 4 Q0 3.4 3.4 4');
   function dream(t, a, breath, snuggle) {
-    const x = 439 + 2.2 * sin(t * 1.32),
-      y = 31 + 3.3 * breath - 4 * snuggle;
+    const x = (compact ? 376 : 439) + 2.2 * sin(t * 1.32),
+      y = (compact ? 4 : 31) + 3.3 * breath - 4 * snuggle;
     out.save();
     out.globalAlpha = clamp(a);
     out.lineCap = out.lineJoin = 'round';
@@ -609,9 +615,10 @@ function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
       );
     }
     if (thinking) {
-      // Follow the crown, keeping the marks upright and inside the top margin.
-      const crown = clamp(340 + dx + 165 * sin(angle), 323, 353);
-      for (let i = -2; i <= 2; i++) {
+      // Keep whole marks within the dragon's slot when a neighbor is static.
+      const crown = clamp(340 + dx + 165 * sin(angle), compact ? 328 : 323, compact ? 348 : 353);
+      const span = compact ? 1 : 2;
+      for (let i = -span; i <= span; i++) {
         const pulse = 0.5 + 0.5 * cos(4.5 * age - 2.4 * i);
         const size = (1.62 - 0.12 * abs(i)) * (0.9 + 0.1 * pulse);
         const mark = i % 2 ? exclamation : question;
@@ -632,7 +639,7 @@ function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
     } else if (state === 'work' && !loved && think > 0.01) {
       for (let i = 0; i < 3; i++) {
         out.beginPath();
-        out.arc(424 + 13 * i, 28 - 4 * sin(5 * t - i * 0.9), 3.7 * think, 0, 7);
+        out.arc((compact ? 326 : 424) + 13 * i, (compact ? -15 : 28) - 4 * sin(5 * t - i * 0.9), 3.7 * think, 0, 7);
         out.fillStyle = '#9971cb';
         out.fill();
       }
@@ -644,7 +651,7 @@ function dragonRig(doc, art, drool, classic, cut, alwaysDrool) {
           r = 90 + 54 * (1 - (1 - p) ** 3);
         effect(
           sparkle,
-          338 + r * sin(a),
+          338 + (compact ? 0.45 : 1) * r * sin(a),
           125 - r * cos(a),
           (0.85 + (i % 3) * 0.35) * sin(PI * p),
           i % 2 ? '#ffb73c' : '#9860eb',

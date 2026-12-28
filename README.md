@@ -27,11 +27,16 @@ PawPeek 在 Codex 桌面版的输入框上方加了一排 AI 娘和一条用量�
 
 PawPeek 默认跟随系统语言，支持简体中文、繁体中文、英语、日语和韩语。系统使用其他语言时，界面显示英语。在 macOS 和 Windows 上，修改 **语言** 选项会同步切换管理窗口和用量栏的语言。
 
-### 其他桌面客户端（源码构建）
+### 多客户端接入与角色动画（源码构建）
 
-v0.0.15 安装包仅支持 Codex。从当前源码构建后，可在管理窗口选择 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 或 Antigravity 桌面版。一次接入一个客户端，切换前请先退出已接入的应用。macOS 仅对选中的应用自动接入，Windows 为各客户端分别创建开始菜单快捷方式。
+v0.0.15 安装包仅支持 Codex。从当前源码构建后，一个 PawPeek 就能同时接入 Codex、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）和 Antigravity（AGY）。首次使用默认只勾选 Codex，在管理窗口可再勾选其他客户端。切换用量预览不影响连接，取消勾选也不会关闭客户端。
+
+- **macOS** 所选客户端共用一个 PawPeek 登录项。如果某个客户端已在运行，首次接入时只需重启该客户端，也可以等下次启动时自动接入。
+- **Windows** 分别为所选客户端安装开始菜单快捷方式。用对应的快捷方式启动即可，其他客户端可以继续运行。
 
 DeepSeek Harness 可显示累计用量、最近输入、上下文、缓存命中率和轮次。Antigravity 使用页面提供的上下文占用率和轮次。缺少的指标会自动隐藏，没有可显示的数据时只保留 AI 娘。
+
+在 **AI 娘选择** 中打开 **Live2D**，就能分别勾选 12 种形象的动画，豆姐和 Seed 娘可独立设置。未勾选的形象显示静态原画。关闭 Live2D 总开关会保留勾选记录。「流口水」表情单独设置。
 
 ## 看用量，选 AI 娘
 

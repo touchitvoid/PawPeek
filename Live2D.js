@@ -1,5 +1,19 @@
+function liveActorMask(variant, disabled = 0) {
+  if (!Number.isInteger(disabled) || disabled < 0 || disabled > 0xfff) disabled = 0;
+  let active = 0;
+  for (const group of companionGroups(variant.split(':')[0])) {
+    const [members] = companionSlots(group);
+    for (const bit of members) {
+      // Seed shares Doujie's artwork slot and drool bit, but has a separate animation switch.
+      const toggle = group === 'chinaSeed' && bit === 8 ? 11 : bit;
+      if (!(disabled & (1 << toggle))) active |= 1 << bit;
+    }
+  }
+  return active;
+}
+
 // One clock per conversation. A strip can finish decoding after its group was replaced.
-function liveCompanions(shadow, variant) {
+function liveCompanions(shadow, variant, liveMask = 0x7ff) {
   const doc = shadow.ownerDocument, win = doc.defaultView;
   const stages = [];
   let raf, last, time = 0, disposed = false;
@@ -58,16 +72,17 @@ function liveCompanions(shadow, variant) {
 
   return {
     variant,
+    liveMask,
     pause,
     async mount(strip, image, drool, group, members, edges, mask) {
       let dragon;
-      if (members.includes(1)) {
+      if ((liveMask & 2) && members.includes(1)) {
         dragon = doc.createElement('img');
         dragon.src = companionArt.dragon;
         try { await dragon.decode(); } catch { dragon = null; }
       }
       if (disposed || !strip.parentNode) return;
-      const stage = companionStage(doc, image, drool, dragon, group, members, edges, mask);
+      const stage = companionStage(doc, image, drool, dragon, group, members, edges, mask, liveMask, strip);
       if (!stage) return;
       const {element, actors} = stage;
       element.className = 'ensemble';
@@ -135,7 +150,7 @@ function liveCompanions(shadow, variant) {
   };
 }
 
-function companionStage(doc, image, drool, dragon, group, members, edges, mask) {
+function companionStage(doc, image, drool, dragon, group, members, edges, mask, liveMask = 0x7ff, strip = image) {
   const classic = group === 'classic', seed = group === 'chinaSeed';
   const names = ['Gemini', 'GPT', 'Claude', 'Grok', 'GLM', 'DeepSeek', 'Kimi', 'Qwen', seed ? 'Seed 娘' : '豆姐', 'MiniMax', 'MiMo'];
   const rigs = [rigGemini, null, rigClaude, rigGrok, rigGLM, rigDeepSeek, rigKimi, rigQwen, seed ? rigSeed : rigDoubao, rigMiniMax, rigMiMo];
@@ -155,11 +170,12 @@ function companionStage(doc, image, drool, dragon, group, members, edges, mask) 
     g.setTransform(scale, 0, 0, scale, 0, -top * scale);
     g.imageSmoothingQuality = 'high';
   }
-  const cut = dragon && dragonCut(classic);
-  const gpt = cut && dragonRig(doc, dragon, drool, classic, cut, !!(mask & 2));
-  const actors = [];
+  const cut = dragon && (liveMask & 2) && dragonCut(classic);
+  const neighbors = (1 << (classic ? 5 : 0)) | (1 << 2);
+  const gpt = cut && dragonRig(doc, dragon, drool, classic, cut, !!(mask & 2), (liveMask & neighbors) !== neighbors);
+  const actors = [], bands = [];
   for (const [index, bit] of members.entries()) {
-    if (bit === 1 && !gpt) continue;
+    if (!(liveMask & (1 << bit)) || (bit === 1 && !gpt)) continue;
     const a = {
       bit, name: names[bit], left: edges[index], right: edges[index + 1],
       phase: bit * 2.4, delay: bit === 1 ? 12 : 11 + (bit * 1.37) % 6,
@@ -182,6 +198,20 @@ function companionStage(doc, image, drool, dragon, group, members, edges, mask) 
       }
     }
     actors.push(a);
+    const left = Math.round(a.left * scale), right = Math.round(a.right * scale);
+    if (bands.at(-1)?.[1] === left) bands.at(-1)[1] = right;
+    else bands.push([left, right]);
+  }
+  if (!actors.length) return null;
+  if (actors.length < members.length) {
+    // Freeze the original strip, including the chosen drool faces. Adjacent wings,
+    // effects and the dragon cutout must never overwrite a disabled slot.
+    out.drawImage(strip, 0, 0);
+    out.resetTransform();
+    out.beginPath();
+    for (const [left, right] of bands) out.rect(left, 0, right - left, h);
+    out.clip();
+    out.setTransform(scale, 0, 0, scale, 0, -top * scale);
   }
 
   let texture, shown;
@@ -209,9 +239,8 @@ function companionStage(doc, image, drool, dragon, group, members, edges, mask) 
   }
 
   const dragonActor = actors.find(a => a.bit === 1);
-  const staticDragon = !dragonActor && members.includes(1) ? mask & 2 : 0;
   const friends = actors.filter(a => a.bit !== 1);
-  const mesh = companionMesh(friends, w, h, top, scale);
+  const mesh = companionMesh(friends, w, h, top, scale, bands);
   const frame = out.createImageData(w, h);
   const heart = new Path2D('M0 14C-30 -4 -11 -22 0 -10C11 -22 30 -4 0 14Z');
   const question = new Path2D('M-8 -8C-8 -18 9 -18 9 -8C9 -2 0 -2 0 3M0 14v0.1');
@@ -348,14 +377,15 @@ function companionStage(doc, image, drool, dragon, group, members, edges, mask) 
   }
 
   function draw(t, dt) {
-    let comic = staticDragon;
+    let comic = 0;
     for (const a of friends) {
       pose(a, t, dt);
       if (a.comic) comic |= 1 << a.bit;
     }
     if (shown !== comic) paintSource(comic);
     mesh(texture, frame.data);
-    out.putImageData(frame, 0, 0);
+    // putImageData ignores the canvas clipping path.
+    for (const [left, right] of bands) out.putImageData(frame, 0, 0, left, 0, right - left, h);
     if (gpt) {
       const a = dragonActor;
       gpt.draw(t, dt, a.state, a.age, a.pat, a.tracking, a.mx, a.my);
@@ -369,7 +399,7 @@ function companionStage(doc, image, drool, dragon, group, members, edges, mask) 
 
 // The painted silhouettes overlap. Blend adjacent head transforms across a single
 // continuous mesh, with fixed paws and local motion for hair, ears and irises.
-function companionMesh(actors, w, h, top, scale) {
+function companionMesh(actors, w, h, top, scale, bands = [[0, w]]) {
   const cols = w / 4 + 1;
   const offsets = new Float32Array((h / 4 + 1) * cols * 2);
   const ramp = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
@@ -377,12 +407,16 @@ function companionMesh(actors, w, h, top, scale) {
   const hands = top + 278;
   for (const a of actors) {
     const [cx, cy] = a.center;
+    const [start, end] = bands.find(([l, r]) => cx * scale >= l && cx * scale < r);
     a.nodes = [];
     a.flex = a.parts.map(() => []);
     for (let j = 0; j <= h / 4; j++) {
       const y = j * 4 / scale + top;
       for (let i = 0; i < cols; i++) {
         const x = i * 4 / scale;
+        // Taper the motion to zero one grid cell before each fixed neighbor.
+        const fade = (start ? ramp((i * 4 - start - 4) / 16) : 1) * (end < w ? ramp((end - i * 4 - 4) / 16) : 1);
+        if (!fade) continue;
         const slot = ramp((x - a.left + 18) / 36) * ramp((a.right - x + 18) / 36);
         const anchor = ramp(x / 21) * ramp((w / scale - x) / 21) * ramp((hands - y) / 29);
         const k = (j * cols + i) * 2;
@@ -392,11 +426,11 @@ function companionMesh(actors, w, h, top, scale) {
             const [ex, ey, rx, ry] = eye.iris;
             iris += weight(x, y, ex, ey, rx * 1.5, ry * 1.4);
           }
-          a.nodes.push(k, (x - cx) * scale, (y - cy) * scale, slot * anchor, iris * scale);
+          a.nodes.push(k, (x - cx) * scale, (y - cy) * scale, slot * anchor * fade, iris * scale * fade);
         }
         for (let p = 0; p < a.parts.length; p++) {
           const [px, py, rx, ry] = a.parts[p];
-          const gain = weight(x, y, px, py, rx, ry);
+          const gain = weight(x, y, px, py, rx, ry) * fade;
           if (gain > 0) a.flex[p].push(k, scale * gain);
         }
       }

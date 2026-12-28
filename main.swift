@@ -178,6 +178,54 @@ private func updateLoginItem(_ enabled: Bool) throws {
     if !enabled && (status == .enabled || status == .requiresApproval) { try service.unregister() }
 }
 
+final class DesktopConnection: ObservableObject, Identifiable {
+    let id: DesktopClient
+    let worker: DispatchQueue
+    @Published var url: URL?
+    @Published var running = false
+    @Published var launching = false
+    @Published var enabled = true
+    @Published var message = ""
+    @Published var connectedWindows = 0
+    @Published var bridge: Bridge?
+    var clientExit: DispatchSourceProcess?
+    var launchCheck: Timer?
+    var refreshTimer: Timer?
+    var fastUntil: TimeInterval = 0
+    var retryDelay: TimeInterval = 0
+    var refreshing = false
+    var refreshPending = false
+    var lastRetry: (time: Date, build: String?)?
+
+    init(_ desktop: DesktopClient) {
+        id = desktop
+        worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client." + desktop.rawValue, qos: .utility)
+    }
+
+    var executable: URL? { id.bundle?.executableURL?.standardizedFileURL }
+    var clients: [NSRunningApplication] {
+        guard let executable else { return [] }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id.identifier)
+            .filter { !$0.isTerminated && $0.executableURL?.standardizedFileURL == executable }
+            // Launch Services can still list a reaped child when a partial update is rolled back.
+            .filter { Darwin.kill($0.processIdentifier, 0) == 0 || errno != ESRCH }
+    }
+
+    func detect() {
+        url = id.bundle?.bundleURL
+        running = !clients.isEmpty
+    }
+
+    func hide() {
+        enabled = false
+        connectedWindows = 0
+        refreshTimer?.invalidate()
+        launchCheck?.invalidate()
+        // Closing the private pipe can terminate the client, even after uninstall.
+        if let bridge { worker.async { bridge.clear() } }
+    }
+}
+
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     @Published var meter = MeterSettings() {
         didSet {
@@ -185,8 +233,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             if oldValue.visible != meter.visible || oldValue.visibleStyles != meter.visibleStyles { refresh() }
         }
     }
-    // Selecting a client must not overwrite the user's saved choices for the others.
-    var displayMeter: MeterSettings {
+    var displayMeter: MeterSettings { displayMeter(for: desktop) }
+    private func displayMeter(for desktop: DesktopClient) -> MeterSettings {
         var result = meter
         for field in meter.order where !desktop.supports(field) { result.hidden.insert(field) }
         return result
@@ -211,6 +259,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         didSet {
             guard live2D != oldValue else { return }
             UserDefaults.standard.set(live2D, forKey: "live2D")
+            refresh()
+        }
+    }
+    // Seed has its own animation choice, independent of Doujie's shared expression slot.
+    @Published var liveDisabledMask = UserDefaults.standard.integer(forKey: "liveDisabledMask") & 0xfff {
+        didSet {
+            guard liveDisabledMask != oldValue else { return }
+            UserDefaults.standard.set(liveDisabledMask, forKey: "liveDisabledMask")
             refresh()
         }
     }
@@ -251,69 +307,76 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
             refresh()
         }
     }
+    let connections = DesktopClient.allCases.map(DesktopConnection.init)
     @Published private(set) var installed = UserDefaults.standard.bool(forKey: "autoAttach")
-    @Published private(set) var desktop = DesktopClient(rawValue: UserDefaults.standard.string(forKey: "desktopClient") ?? "") ?? .codex
+    @Published private(set) var selectedClients: Set<DesktopClient> = {
+        let prefs = UserDefaults.standard
+        if let saved = prefs.stringArray(forKey: "autoAttachClients") {
+            return Set(saved.compactMap(DesktopClient.init(rawValue:)))
+        }
+        // Upgrade the previous single-client preference without opting in other apps.
+        return [DesktopClient(rawValue: prefs.string(forKey: "desktopClient") ?? "") ?? .codex]
+    }()
+    @Published private(set) var desktop = DesktopClient(rawValue: UserDefaults.standard.string(forKey: "previewClient") ??
+        UserDefaults.standard.string(forKey: "desktopClient") ?? "") ?? .codex
     @Published private(set) var busy = false
-    @Published private(set) var clientURL: URL?
-    @Published private var running = false
     @Published private(set) var loginReady = false
-    @Published private var message = ""
-    @Published private var connectedWindows = 0
+    @Published private(set) var notice = ""
     private var window: NSWindow?
     @MainActor private lazy var updates = UpdateChecker(controller: self)
-    private let worker = DispatchQueue(label: "io.github.touchitvoid.pawpeek.client", qos: .utility)
     private let log = Logger(subsystem: "io.github.touchitvoid.pawpeek", category: "attachment")
-    private var executable: URL? { desktop.bundle?.executableURL?.standardizedFileURL }
     private let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex")
-    @Published private var bridge: Bridge?
-    var attachedPID: pid_t? { bridge?.clientPID }
-    private var clientExit: DispatchSourceProcess?
-    private var launchCheck: Timer?
-    private var refreshTimer: Timer?
-    private var fastUntil: TimeInterval = 0
-    private var retryDelay: TimeInterval = 0
-    private var refreshing = false
-    @Published private var enabled = true
-    private var lastRetry: (time: Date, build: String?)?
-    private var relaunch: (version: String, resume: Bool)?
+    private var relaunch: (version: String, resume: [DesktopClient])?
 
-    private var clients: [NSRunningApplication] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: desktop.identifier)
-            .filter { !$0.isTerminated && $0.executableURL?.standardizedFileURL == executable }
+    var installedClients: Set<DesktopClient> { installed ? selectedClients : [] }
+    var attachedPIDs: [DesktopClient: pid_t] {
+        var result: [DesktopClient: pid_t] = [:]
+        for connection in connections { result[connection.id] = connection.bridge?.clientPID }
+        return result
+    }
+    var clientsIdle: Bool { connections.allSatisfy { $0.bridge == nil && !$0.launching } }
+    var canRestartClients: Bool {
+        connections.allSatisfy { !$0.launching && ($0.bridge == nil || installedClients.contains($0.id)) }
     }
 
     func selectDesktop(_ next: DesktopClient) {
-        // The private pipes must stay open until the attached child exits.
-        guard !busy, bridge == nil, next != desktop else { return }
-        launchCheck?.invalidate()
-        lastRetry = nil
-        message = ""
         desktop = next
-        UserDefaults.standard.set(next.rawValue, forKey: "desktopClient")
-        detect()
+        UserDefaults.standard.set(next.rawValue, forKey: "previewClient")
     }
 
-    var actionTitle: String {
-        if busy { return tr("正在处理…") }
-        if installed && !loginReady { return tr("打开登录项设置") }
-        guard clientURL != nil else { return desktop.text("重新检测 Codex") }
-        if !installed { return desktop.text("安装到 Codex") }
-        if bridge != nil { return enabled ? tr("隐藏全部") : tr("显示全部") }
-        return desktop.text(running ? "重启并接入 Codex" : "打开 Codex")
+    func selectClient(_ connection: DesktopConnection, enabled: Bool) {
+        guard !busy, !connection.launching, selectedClients.contains(connection.id) != enabled else { return }
+        connection.message = ""
+        if enabled {
+            selectedClients.insert(connection.id)
+            connection.enabled = true
+            refresh(connection)
+        } else {
+            selectedClients.remove(connection.id)
+            connection.hide()
+        }
+        let clients = connections.filter { selectedClients.contains($0.id) }.map { $0.id.rawValue }
+        UserDefaults.standard.set(clients, forKey: "autoAttachClients")
     }
 
-    var detail: String {
-        if !message.isEmpty { return desktop.text(message).replacingOccurrences(of: "{n}", with: String(connectedWindows)) }
-        if installed && !loginReady { return tr("请在系统设置的登录项中允许 PawPeek，以便下次登录时自动接入。") }
-        guard clientURL != nil else {
-            return desktop == .codex ? tr("请先将 Codex 或 ChatGPT 放入「应用程序」，再重新检测。") :
-                tr("请先将 {client} 放入「应用程序」，再重新检测。").replacingOccurrences(of: "{client}", with: desktop.name)
+    func actionTitle(for connection: DesktopConnection) -> String {
+        if connection.launching { return tr("正在处理…") }
+        if connection.bridge != nil { return tr(connection.enabled ? "隐藏" : "显示") }
+        if !loginReady { return tr("打开登录项设置") }
+        if connection.url == nil { return tr("重新检测") }
+        return tr(connection.running ? "重启并接入" : "打开")
+    }
+
+    func detail(for connection: DesktopConnection) -> String {
+        if !connection.message.isEmpty {
+            return connection.id.text(connection.message).replacingOccurrences(of: "{n}", with: String(connection.connectedWindows))
         }
-        if !installed {
-            return desktop.text("安装会添加 PawPeek 登录项，不会中断当前对话。\n以后从 Dock 启动 Codex 时，客户端会自动重开一次。")
-        }
-        if running { return desktop.text("当前客户端尚未接入。可以等任务结束后重启，或下次打开时自动接入。") }
-        return desktop.text("下次打开 Codex 时自动接入。关掉这个窗口后，重新打开 PawPeek 即可管理或卸载。")
+        if connection.url == nil { return tr("未检测到客户端") }
+        guard selectedClients.contains(connection.id) else { return tr("未启用") }
+        guard installed else { return tr("未安装") }
+        if connection.bridge != nil { return tr(connection.enabled ? "正在连接…" : "已隐藏") }
+        if !loginReady { return tr("待授权") }
+        return tr(connection.running ? "正在运行，尚未接入" : "下次启动时自动接入")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -331,21 +394,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         UserDefaults.standard.removeObject(forKey: "updateRelaunch")
         let legacy = CommandLine.arguments.contains("--after-update")
         let updated = legacy || handoff?["version"] as? String == updates.version
-        let resume = legacy ? CommandLine.arguments.contains("--resume-client") : handoff?["resume"] as? Bool == true
+        let previous = DesktopClient(rawValue: UserDefaults.standard.string(forKey: "desktopClient") ?? "") ?? .codex
+        let resumeOld = legacy ? CommandLine.arguments.contains("--resume-client") : handoff?["resume"] as? Bool == true
+        let resume = (handoff?["clients"] as? [String])?.compactMap(DesktopClient.init(rawValue:)) ?? (resumeOld ? [previous] : [])
         if updated && installed {
             do { try updateLoginItem(true) }
-            catch { message = "更新后未能恢复登录项，请在系统设置中检查 PawPeek。" }
+            catch { notice = "更新后未能恢复登录项，请在系统设置中检查 PawPeek。" }
         }
         updates.start()
         if !login { showWindow() }
-        if updated && installed && resume && clients.isEmpty {
-            startClient(replacing: nil)
-        }
+        if updated { resumeClients(resume) }
     }
 
     private func detect() {
-        clientURL = desktop.bundle?.bundleURL
-        running = !clients.isEmpty
+        for connection in connections { connection.detect() }
         loginReady = SMAppService.mainApp.status == .enabled
     }
 
@@ -389,11 +451,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        if !installed && bridge == nil && !busy { NSApp.terminate(nil) }
+        if !installed && clientsIdle && !busy { NSApp.terminate(nil) }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard bridge == nil && (!busy || relaunch != nil) else {
+        guard clientsIdle && (!busy || relaunch != nil) else {
             window?.close()
             return .terminateCancel
         }
@@ -402,119 +464,121 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
 
     func applicationWillTerminate(_ notification: Notification) {
         if let relaunch {
-            UserDefaults.standard.set(["version": relaunch.version, "resume": relaunch.resume], forKey: "updateRelaunch")
+            UserDefaults.standard.set(["version": relaunch.version, "clients": relaunch.resume.map(\.rawValue)], forKey: "updateRelaunch")
         }
     }
 
-    func performAction() {
-        guard !busy else { return }
-        let requested = actionTitle
-        let detected = clientURL
-        detect()
-        message = ""
-        guard actionTitle == requested else { return }
-        if installed && !loginReady {
-            SMAppService.openSystemSettingsLoginItems()
-            return
-        }
-        guard let clientURL, detected == clientURL else { return }
-        if !installed {
+    func setInstalled(_ install: Bool) {
+        guard !busy, install != installed, !connections.contains(where: { $0.launching }) else { return }
+        notice = ""
+        if install {
+            guard !selectedClients.isEmpty else { return }
             guard (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true else {
-                message = "请将 PawPeek 拖到「应用程序」文件夹，再从那里打开。"
+                notice = "请将 PawPeek 拖到「应用程序」文件夹，再从那里打开。"
                 return
             }
-            do {
-                try updateLoginItem(true)
-                let status = SMAppService.mainApp.status
-                guard status == .enabled || status == .requiresApproval else {
-                    message = "未能添加登录项。请从「应用程序」打开 PawPeek 后重试。"
-                    return
+        }
+        do {
+            try updateLoginItem(install)
+            let status = SMAppService.mainApp.status
+            guard !install || status == .enabled || status == .requiresApproval else {
+                notice = "未能添加登录项。请从「应用程序」打开 PawPeek 后重试。"
+                return
+            }
+            loginReady = status == .enabled
+            installed = install
+            UserDefaults.standard.set(install, forKey: "autoAttach")
+            for connection in connections where selectedClients.contains(connection.id) {
+                connection.message = ""
+                if install {
+                    connection.enabled = true
+                    refresh(connection)
+                } else {
+                    connection.hide()
                 }
-                UserDefaults.standard.set(true, forKey: "autoAttach")
-                installed = true
-                enabled = true
-                detect()
-                refresh()
-            } catch {
-                message = "添加登录项失败。请将 PawPeek 放入「应用程序」再试。"
-                log.error("Login item: \(error.localizedDescription, privacy: .public)")
             }
-        } else if let bridge {
-            enabled.toggle()
-            if enabled {
-                refresh()
-            } else {
-                message = "AI 娘和数据栏已隐藏。关闭窗口不影响 Codex。"
-                refreshTimer?.invalidate()
-                worker.async { bridge.clear() }
-            }
-        } else if let client = clients.first {
-            let alert = NSAlert()
-            alert.messageText = desktop.text("重启客户端并接入 PawPeek？")
-            alert.informativeText = desktop.text("正在运行的任务可能中断。你也可以等任务完成后再打开客户端。")
-            alert.addButton(withTitle: tr("重启并接入"))
-            alert.addButton(withTitle: tr("取消"))
-            if alert.runModal() == .alertFirstButtonReturn { startClient(replacing: client) }
-        } else {
-            startClient(replacing: nil)
+        } catch {
+            notice = install ? "添加登录项失败。请将 PawPeek 放入「应用程序」再试。" : "移除登录项失败，请在系统设置中关闭 PawPeek 后重试。"
+            log.error("Login item: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    func uninstall() {
-        guard installed, !busy else { return }
-        do {
-            try updateLoginItem(false)
-        } catch {
-            message = "移除登录项失败，请在系统设置中关闭 PawPeek 后重试。"
-            log.error("Login item: \(error.localizedDescription, privacy: .public)")
-            return
+    func performAction(_ connection: DesktopConnection) {
+        guard installedClients.contains(connection.id), !busy, !connection.launching else { return }
+        let requested = actionTitle(for: connection)
+        let detected = connection.url
+        connection.detect()
+        loginReady = SMAppService.mainApp.status == .enabled
+        notice = ""
+        connection.message = ""
+        guard actionTitle(for: connection) == requested else { return }
+        let desktop = connection.id
+        if connection.bridge != nil {
+            if connection.enabled {
+                connection.hide()
+            } else {
+                connection.enabled = true
+                refresh(connection)
+            }
+        } else if !loginReady {
+            SMAppService.openSystemSettingsLoginItems()
+        } else if connection.url != nil, detected == connection.url {
+            if let client = connection.clients.first {
+                let alert = NSAlert()
+                alert.messageText = tr("重启 {client} 并接入 PawPeek？").replacingOccurrences(of: "{client}", with: desktop.name)
+                alert.informativeText = desktop.text("正在运行的任务可能中断。你也可以等任务完成后再打开客户端。")
+                alert.addButton(withTitle: tr("重启并接入"))
+                alert.addButton(withTitle: tr("取消"))
+                if alert.runModal() == .alertFirstButtonReturn { startClient(connection, replacing: client) }
+            } else {
+                startClient(connection, replacing: nil)
+            }
         }
-        UserDefaults.standard.set(false, forKey: "autoAttach")
-        installed = false
-        enabled = false
-        launchCheck?.invalidate()
-        refreshTimer?.invalidate()
-        message = "已卸载。Codex 和本地会话数据均已保留。"
-        if let bridge { worker.async { bridge.clear() } }
+    }
+
+    private func connection(for app: NSRunningApplication) -> DesktopConnection? {
+        connections.first { $0.id.identifier == app.bundleIdentifier }
     }
 
     @objc private func didTerminate(_ note: Notification) {
-        if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == desktop.identifier {
-            running = !clients.isEmpty
-        }
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let connection = connection(for: app) else { return }
+        connection.running = !connection.clients.isEmpty
     }
 
     @objc private func didLaunch(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.bundleIdentifier == desktop.identifier, !app.isTerminated, app.executableURL?.standardizedFileURL == executable else { return }
-        running = true
-        checkForNewClient()
+              let connection = connection(for: app), !app.isTerminated, let executable = connection.executable,
+              app.executableURL?.standardizedFileURL == executable else { return }
+        connection.running = true
+        checkForNewClient(connection)
     }
 
     @objc private func didActivate(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              app.bundleIdentifier == desktop.identifier else { return }
-        if app.processIdentifier == attachedPID {
-            refresh()
+              let connection = connection(for: app) else { return }
+        if app.processIdentifier == connection.bridge?.clientPID {
+            refresh(connection)
         } else if let date = app.launchDate, (0..<5).contains(-date.timeIntervalSinceNow) {
-            checkForNewClient()
+            checkForNewClient(connection)
         }
     }
 
-    // During a client update the new launch can precede the old child's exit
-    // notification. Give Launch Services a bounded window to retire the old PID.
-    private func checkForNewClient() {
-        guard installed, bridge == nil, !busy, launchCheck?.isValid != true else { return }
+    // An app may relaunch for its own update before the old child's exit is delivered.
+    private func checkForNewClient(_ connection: DesktopConnection) {
+        guard installedClients.contains(connection.id), !busy, connection.bridge == nil,
+              !connection.launching, connection.launchCheck?.isValid != true else { return }
         let deadline = ProcessInfo.processInfo.systemUptime + 4
-        launchCheck = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
-            guard let self, self.installed, self.bridge == nil, !self.busy,
-                  ProcessInfo.processInfo.systemUptime < deadline else { timer.invalidate(); return }
-            let candidates = self.clients
+        connection.launchCheck = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            guard let self, self.installedClients.contains(connection.id), !self.busy, connection.bridge == nil,
+                  !connection.launching, ProcessInfo.processInfo.systemUptime < deadline else { timer.invalidate(); return }
+            let candidates = connection.clients
             guard candidates.count == 1, let app = candidates.first,
                   Darwin.kill(app.processIdentifier, 0) == 0 else { return }
             timer.invalidate()
-            self.running = true
-            guard SMAppService.mainApp.status == .enabled, self.isPlainNewLaunch(app.processIdentifier) else { return }
+            connection.running = true
+            guard SMAppService.mainApp.status == .enabled, let executable = connection.executable,
+                  self.isPlainNewLaunch(app.processIdentifier, executable: executable) else { return }
             // Bundle caches Info.plist across an in-place update. Only a known
             // build change may bypass the relaunch loop guard.
             let build = app.bundleURL.flatMap { url -> String? in
@@ -523,15 +587,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
                 else { return nil }
                 return info["CFBundleVersion"] as? String
             }
-            if let last = self.lastRetry, Date().timeIntervalSince(last.time) < 15 {
+            if let last = connection.lastRetry, Date().timeIntervalSince(last.time) < 15 {
                 guard let build, let prior = last.build, prior != build else { return }
             }
-            self.lastRetry = (Date(), build)
-            self.startClient(replacing: app)
+            connection.lastRetry = (Date(), build)
+            self.startClient(connection, replacing: app)
         }
     }
 
-    private func isPlainNewLaunch(_ pid: pid_t) -> Bool {
+    private func isPlainNewLaunch(_ pid: pid_t, executable: URL) -> Bool {
         // launchDate can be nil. Check process age and skip URL, update and custom launches.
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
@@ -546,108 +610,134 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
         ps.waitUntilExit()
         let command = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines)
-        return ps.terminationStatus == 0 && command == executable?.path &&
+        return ps.terminationStatus == 0 && command == executable.path &&
             (0..<5).contains(Date().timeIntervalSince1970 - born)
     }
 
-    private func startClient(replacing existing: NSRunningApplication?) {
-        guard installed, bridge == nil, !busy else { return }
-        guard let executable, FileManager.default.isExecutableFile(atPath: executable.path),
+    private func startClient(_ connection: DesktopConnection, replacing existing: NSRunningApplication?) {
+        guard installedClients.contains(connection.id), !busy, !connection.launching, connection.bridge == nil else { return }
+        guard let executable = connection.executable, FileManager.default.isExecutableFile(atPath: executable.path),
               companionFiles.values.allSatisfy({ Bundle.main.url(forResource: $0, withExtension: nil) != nil }),
               Bridge.scripts.allSatisfy({ Bundle.main.url(forResource: $0, withExtension: nil) != nil }) else {
-            message = "未找到 Codex 客户端或内嵌组件"
+            connection.message = "未找到 Codex 客户端或内嵌组件"
             return
         }
-        busy = true
-        launchCheck?.invalidate()
+        connection.launching = true
+        connection.launchCheck?.invalidate()
         if let existing {
             let pid = existing.processIdentifier
-            message = "正在等待客户端正常退出"
-            guard clients.count == 1, clients.first?.processIdentifier == pid, existing.terminate() else {
-                message = "请正常退出客户端后再启动"
-                busy = false
+            let candidates = connection.clients
+            guard candidates.count == 1, candidates.first?.processIdentifier == pid, existing.terminate() else {
+                launchFailed(connection, message: "请正常退出客户端后再启动")
                 return
             }
+            connection.message = "正在等待客户端正常退出"
             let deadline = Date().addingTimeInterval(60)
             Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] t in
                 guard let self else { t.invalidate(); return }
-                // AppKit's old instance can stay cached after the process has exited.
-                // Signal 0 only checks whether the original PID still exists.
+                // Launch Services can still list the original instance after its PID exits.
                 if Darwin.kill(pid, 0) == -1 && errno == ESRCH {
                     t.invalidate()
-                    if self.clients.contains(where: { $0.processIdentifier != pid }) {
-                        self.busy = false
-                        self.message = "客户端已由其他方式启动"
+                    if connection.clients.contains(where: { $0.processIdentifier != pid }) {
+                        self.launchFailed(connection, message: "客户端已由其他方式启动")
                     } else {
-                        self.launch()
+                        self.launch(connection)
                     }
                 } else if Date() > deadline {
                     t.invalidate()
-                    self.busy = false
-                    self.message = "客户端尚未退出"
+                    self.launchFailed(connection, message: "客户端尚未退出")
                 }
             }
+        } else if connection.clients.isEmpty {
+            launch(connection)
         } else {
-            launch()
+            launchFailed(connection, message: "客户端已由其他方式启动")
         }
     }
 
-    private func launch() {
-        message = "正在接入 Codex"
+    private func launchFailed(_ connection: DesktopConnection, message: String) {
+        connection.message = message
+        connection.launching = false
+        connection.detect()
+        if clientsIdle { MainActor.assumeIsolated { _ = updates.installIfWaiting() } }
+    }
+
+    private func launch(_ connection: DesktopConnection) {
+        let desktop = connection.id
+        connection.message = "正在接入 Codex"
         do {
-            guard let executable, let resources = Bundle.main.resourceURL else { throw ClientError.missingResources }
+            guard let executable = connection.executable, let resources = Bundle.main.resourceURL else { throw ClientError.missingResources }
             let client = try Client(app: executable)
-            bridge = Bridge(client: client, desktop: desktop, home: home, resources: resources)
-            busy = false
-            enabled = true
+            let bridge = Bridge(client: client, desktop: desktop, home: home, resources: resources)
+            connection.bridge = bridge
+            connection.launching = false
+            connection.enabled = true
             let pid = client.pid
             let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-            exit.setEventHandler { [weak self] in
+            exit.setEventHandler { [weak self, weak connection] in
                 while waitpid(pid, nil, WNOHANG) == -1 && errno == EINTR {}
-                guard self?.attachedPID == pid else { return }
-                MainActor.assumeIsolated { self?.clientClosed() }
+                guard let self, let connection, connection.bridge === bridge else { return }
+                MainActor.assumeIsolated { self.clientClosed(connection) }
             }
-            clientExit = exit
+            connection.clientExit = exit
             exit.activate()
-            refresh()
+            refresh(connection)
         } catch {
-            message = "启动失败，请检查 Codex 客户端安装位置"
-            busy = false
+            launchFailed(connection, message: "启动失败，请检查 Codex 客户端安装位置")
         }
     }
 
-    @MainActor private func clientClosed() {
-        clientExit?.cancel()
-        clientExit = nil
-        refreshTimer?.invalidate()
-        fastUntil = 0
-        retryDelay = 0
-        bridge = nil
-        refreshing = false
-        message = ""
-        detect()
-        guard !busy, !updates.installIfWaiting() else { return }
-        checkForNewClient()
-        if !installed && window?.isVisible != true { NSApp.terminate(nil) }
+    @MainActor private func clientClosed(_ connection: DesktopConnection) {
+        connection.clientExit?.cancel()
+        connection.clientExit = nil
+        connection.refreshTimer?.invalidate()
+        connection.fastUntil = 0
+        connection.retryDelay = 0
+        connection.bridge = nil
+        connection.refreshing = false
+        connection.message = ""
+        connection.connectedWindows = 0
+        connection.detect()
+        guard !busy else { return }
+        if clientsIdle && updates.installIfWaiting() { return }
+        checkForNewClient(connection)
+        if !installed && clientsIdle && window?.isVisible != true { NSApp.terminate(nil) }
     }
 
-    @MainActor func prepareForUpdate(version: String, clientPID: pid_t?) async -> Bool {
-        guard !busy, attachedPID == nil || attachedPID == clientPID else { return false }
+    private func resumeClients(_ desktops: [DesktopClient]) {
+        for connection in connections where desktops.contains(connection.id) && connection.clients.isEmpty {
+            startClient(connection, replacing: nil)
+        }
+    }
+
+    @MainActor func prepareForUpdate(version: String, clientPIDs: [DesktopClient: pid_t]) async -> Bool {
+        guard !busy, canRestartClients, attachedPIDs == clientPIDs else { return false }
         busy = true
-        defer { if relaunch == nil { busy = false } }
-        var resume = false
-        if let pid = attachedPID {
-            // Only the child that owned the pipes at confirmation may be asked to quit.
-            guard installed, let app = clients.first(where: { $0.processIdentifier == pid }),
-                  app.terminate() else { return false }
-            let deadline = ContinuousClock.now + .seconds(60)
-            while attachedPID != nil {
-                guard ContinuousClock.now < deadline else { return false }
-                do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+        var requested: [DesktopClient] = []
+        defer {
+            if relaunch == nil {
+                busy = false
+                resumeClients(requested)
             }
-            resume = !clients.contains { $0.processIdentifier != pid }
         }
-        relaunch = (version, resume)
+        // Confirm every PID before touching any client. Never close an app that replaced it.
+        let targets = connections.compactMap { connection -> (DesktopClient, NSRunningApplication)? in
+            guard let pid = clientPIDs[connection.id],
+                  let app = connection.clients.first(where: { $0.processIdentifier == pid }) else { return nil }
+            return (connection.id, app)
+        }
+        guard targets.count == clientPIDs.count else { return false }
+        for (desktop, app) in targets {
+            guard app.terminate() else { break }
+            requested.append(desktop)
+        }
+        let deadline = ContinuousClock.now + .seconds(60)
+        while requested.contains(where: { attachedPIDs[$0] != nil }) {
+            guard ContinuousClock.now < deadline else { return false }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+        }
+        guard clientsIdle, requested.count == targets.count else { return false }
+        relaunch = (version, requested)
         return true
     }
 
@@ -655,15 +745,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         guard let relaunch else { return }
         self.relaunch = nil
         busy = false
-        if relaunch.resume && installed && clients.isEmpty { startClient(replacing: nil) }
+        resumeClients(relaunch.resume)
     }
 
     func refresh() {
-        guard installed, enabled, !refreshing, let bridge else { return }
-        refreshTimer?.invalidate()
-        refreshing = true
+        for connection in connections { refresh(connection) }
+    }
+
+    private func refresh(_ connection: DesktopConnection) {
+        guard installedClients.contains(connection.id), connection.enabled, let bridge = connection.bridge else { return }
+        if connection.refreshing {
+            connection.refreshPending = true
+            return
+        }
+        connection.refreshTimer?.invalidate()
+        connection.refreshing = true
+        connection.refreshPending = false
         let status = MainActor.assumeIsolated { updates.status }
-        // Codex can override its own appearance independently of the system.
         let appearance = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
         let theme: PawPeekTheme = appearance == .darkAqua ? .dark : .light
         let locale = currentLanguage
@@ -671,41 +769,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, Obser
         let companions = companionSelection
         let scale = companionScale
         let animate = live2D
-        let settings = displayMeter
+        let disabledMask = liveDisabledMask
+        let settings = displayMeter(for: connection.id)
         let fields = settings.visible
         let styles = settings.visibleStyles
-        worker.async {
+        connection.worker.async { [self, connection] in
             let result = try? bridge.refresh(status: status, language: locale, theme: theme, trigger: trigger, companions: companions,
-                                             fields: fields, styles: styles, companionScale: scale, live2D: animate)
+                                             fields: fields, styles: styles, companionScale: scale, live2D: animate, liveDisabledMask: disabledMask)
             let message: String
             if let count = result?.count {
-                message = count == 0 ? "等待本地 Codex 对话" : "已内嵌到 {n} 个对话窗口"
+                message = count == 0 ? "等待对话" : "已内嵌到 {n} 个对话窗口"
             } else {
                 message = "连接中断，正在重试"
             }
-            DispatchQueue.main.async {
-                guard self.bridge === bridge else { return }
-                self.refreshing = false
-                guard self.installed, self.enabled else { return }
+            DispatchQueue.main.async { [self, connection] in
+                guard connection.bridge === bridge else { return }
+                connection.refreshing = false
+                guard self.installedClients.contains(connection.id), connection.enabled else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                if result?.changed == true { self.fastUntil = now + 3 }
-                self.retryDelay = result == nil ? min(8, max(1, self.retryDelay * 2)) : 0
+                if result?.changed == true { connection.fastUntil = now + 3 }
+                connection.retryDelay = result == nil ? min(8, max(1, connection.retryDelay * 2)) : 0
                 let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == bridge.clientPID
                 let downloading = self.updates.download != nil && !fields.isEmpty
-                let interval = max(self.retryDelay, downloading || (active && now < self.fastUntil) ? 0.5 : (active ? 2 : 5))
-                let current = locale == currentLanguage && trigger == self.popupTrigger && companions == self.companionSelection
-                    && scale == self.companionScale && animate == self.live2D
-                    && fields == self.displayMeter.visible && styles == self.displayMeter.visibleStyles
-                let delay = current ? interval : 0
-                let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak owner = self] _ in
-                    owner?.refresh()
+                let interval = max(connection.retryDelay, downloading || (active && now < connection.fastUntil) ? 0.5 : (active ? 2 : 5))
+                let delay = connection.refreshPending ? 0 : interval
+                let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self, weak connection] _ in
+                    if let connection { self?.refresh(connection) }
                 }
                 timer.tolerance = delay * 0.1
-                self.refreshTimer = timer
-                if let count = result?.count, self.connectedWindows != count { self.connectedWindows = count }
-                if self.message != message {
-                    self.message = message
-                    self.log.notice("\(message, privacy: .public)")
+                connection.refreshTimer = timer
+                let count = result?.count ?? 0
+                if connection.connectedWindows != count { connection.connectedWindows = count }
+                if connection.message != message {
+                    connection.message = message
+                    self.log.notice("\(connection.id.rawValue, privacy: .public) \(message, privacy: .public)")
                 }
                 if let tag = result?.upgrade, let current = self.updates.status, tag == current.latest, !current.busy {
                     self.showWindow()
@@ -731,7 +828,8 @@ if CommandLine.arguments.contains("--self-check") {
           let hub = try? String(contentsOf: dir.appendingPathComponent("Antigravity.js"), encoding: .utf8),
           hub.contains("function antigravity("),
           let live = try? String(contentsOf: dir.appendingPathComponent("Live2D.js"), encoding: .utf8),
-          live.contains("function liveCompanions("), live.contains("function dragonRig("), live.contains("function dragonCut("),
+          live.contains("function liveActorMask("), live.contains("function liveCompanions("),
+          live.contains("function dragonRig("), live.contains("function dragonCut("),
           rigs.allSatisfy({ live.contains("function rig\($0)(") }),
           let meter = try? String(contentsOf: dir.appendingPathComponent("Pixel.js"), encoding: .utf8),
           meter.contains("companionArt"),

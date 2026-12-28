@@ -155,12 +155,12 @@ function attachPulse(render, desktop = null) {
         }
         const data = pending?.data;
         if (pending !== null) {
-            const {live2D, variant} = pending;
-            if (cast && (!live2D || variant !== cast.variant)) {
+            const {liveMask, variant} = pending;
+            if (cast && (liveMask !== cast.liveMask || variant !== cast.variant)) {
                 cast.dispose();
                 cast = null;
             }
-            if (live2D) cast ??= liveCompanions(shadow, variant);
+            if (liveMask) cast ??= liveCompanions(shadow, variant, liveMask);
             render(shadow, data, variant, pending.fields, pending.styles, cast);
             if (!artOnly) {
                 details ??= pulseDetails(shadow);
@@ -231,7 +231,8 @@ function attachPulse(render, desktop = null) {
     document.addEventListener("visibilitychange", visibilityChanged);
 
     return {
-        update(data, current = currentThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans", live2D = false) {
+        get animated() { return !!cast; },
+        update(data, current = currentThread(), version = null, theme = "system", trigger = "hover", variant = "classic", fields, styles, companionScale = 100, language = "zh-Hans", live2D = false, liveDisabledMask = 0) {
             if (disposed) return;
             const hideBar = fields?.length === 0;
             if (data == null || (!current && !hideBar)) return clear();
@@ -251,12 +252,13 @@ function attachPulse(render, desktop = null) {
                 shadow.querySelector(".companions")?.style.removeProperty("translate");
                 observe();
             }
+            const liveMask = live2D ? liveActorMask(variant, liveDisabledMask) : 0;
             // Swift's encoder can return identical metrics in a different key order.
             const signature = JSON.stringify([Object.entries(data).sort(),
-                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles, language, live2D]);
+                version?.current, version?.latest, version?.busy, theme, trigger, variant, fields, styles, language, liveMask]);
             // Download ticks only affect the update popover, not the meter or its history.
             if (signature === rendered && version?.busy && !hideBar) details?.progress(version);
-            pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, live2D, signature};
+            pending = signature === rendered ? null : {data, version, trigger, variant, fields, styles, liveMask, signature};
             sync(current);
             const upgrade = details?.takeUpgrade();
             if (upgrade) rendered = null;
@@ -297,7 +299,7 @@ function installPulse(kind = "codex") {
     const view = attachPulse(renderPulse, desktop);
     let expiry;
     globalThis.pawPeek = {
-        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language, live2D) {
+        refresh(expected, data, version, theme, trigger, variant, fields, styles = {}, companionScale, language, live2D, liveDisabledMask = 0) {
             if (desktop && !desktop.accepts()) {
                 view.update(null);
                 return {key: "", mounted: false};
@@ -320,7 +322,7 @@ function installPulse(kind = "codex") {
             // Keep a confirmed local thread's row in place while its log is unavailable.
             const local = !artOnly && data == null && document.querySelector('[data-codex-composer-root] [data-composer-body]');
             const visible = artOnly ? {} : current && current === expected && (data ?? (local ? {} : null));
-            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale, language, live2D);
+            const upgrade = view.update(visible || null, current, version, theme, trigger, variant, fields, styles, companionScale, language, live2D, liveDisabledMask);
             clearTimeout(expiry);
             if (visible) expiry = setTimeout(() => view.update(null), 15000);
             const host = document.querySelector("[data-paw-peek]");
@@ -333,7 +335,7 @@ function installPulse(kind = "codex") {
                 [...companions.querySelectorAll("img:not([hidden])")].every(image => image.naturalWidth) &&
                 art.bottom >= surface && art.bottom <= surface + 6 &&
                 (artOnly ? !bar?.height : bar?.height && bar.width && bar.bottom < edge) &&
-                (desktop || pulseTimerBottom(host) <= art.top - (live2D ? art.height / 4 : 0) + 0.1));
+                (desktop || pulseTimerBottom(host) <= art.top - (view.animated ? art.height / 4 : 0) + 0.1));
             return {key: current, mounted, upgrade};
         },
         dispose() {

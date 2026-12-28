@@ -27,7 +27,7 @@ struct UpdateDownload {
 
 @MainActor final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, SPUUserDriver {
     @Published private var titleKey = "检查更新"
-    var title: String { (controller?.desktop ?? .codex).text(titleKey).replacingOccurrences(of: "{version}", with: latest ?? "") }
+    var title: String { tr(titleKey).replacingOccurrences(of: "{version}", with: latest ?? "") }
     @Published private(set) var busy = false
     @Published private(set) var checkingSince: Date?
     @Published private(set) var download: UpdateDownload?
@@ -187,14 +187,17 @@ struct UpdateDownload {
         afterExit = false
         titleKey = "重启并更新"
         Task {
-            let pid = controller.attachedPID
-            let choice = await confirmInstall(version: latest, connected: pid != nil, installed: controller.installed, desktop: controller.desktop)
+            // Keep the exact processes the user saw, even if another client opens while the sheet is up.
+            let clientPIDs = controller.attachedPIDs
+            let clients = DesktopClient.allCases.filter { clientPIDs[$0] != nil }
+            let canRestart = clients.isEmpty ? controller.clientsIdle : controller.canRestartClients
+            let choice = await confirmInstall(version: latest, clients: clients, canRestart: canRestart)
             guard pending != nil else { return }
             switch choice {
             case .restart:
-                await install(clientPID: pid)
-            case .afterExit where controller.attachedPID == nil:
-                await install(clientPID: nil)
+                await install(clientPIDs: clientPIDs)
+            case .afterExit where controller.clientsIdle:
+                await install(clientPIDs: [:])
             case .afterExit:
                 afterExit = true
                 titleKey = "等待退出"
@@ -206,19 +209,23 @@ struct UpdateDownload {
     }
 
     func installIfWaiting() -> Bool {
-        guard afterExit, !busy, pending != nil else { return false }
+        guard afterExit, !busy, pending != nil, controller?.clientsIdle == true else { return false }
         busy = true
-        Task { await install(clientPID: nil) }
+        Task { await install(clientPIDs: [:]) }
         return true
     }
 
-    private func install(clientPID: pid_t?) async {
+    private func install(clientPIDs: [DesktopClient: pid_t]) async {
         guard let controller, let latest, pending != nil else { return }
+        if afterExit && !controller.clientsIdle {
+            busy = false
+            return
+        }
         afterExit = false
-        titleKey = clientPID == nil ? "正在安装…" : "等待 Codex 退出…"
-        guard await controller.prepareForUpdate(version: latest, clientPID: clientPID) else {
+        titleKey = clientPIDs.isEmpty ? "正在安装…" : "等待退出"
+        guard await controller.prepareForUpdate(version: latest, clientPIDs: clientPIDs) else {
             titleKey = "重启并更新"
-            await notice(tr("未能重启"), detail: controller.desktop.text("请正常退出 Codex 后再试。不会强制结束正在运行的任务。"))
+            await notice(tr("未能重启"), detail: tr("请正常退出已接入的客户端后再试。不会强制结束正在运行的任务。"))
             busy = false
             return
         }
