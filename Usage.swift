@@ -50,9 +50,12 @@ private let clockFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: tr
 
 struct Usage: Encodable {
     private enum CodingKeys: String, CodingKey {
-        case tps, firstReplyMs, firstTokenMs, cache, context, contextTokens, window, sessionTokens, input, output, turns, compactions
+        case turnActive, tps, firstReplyMs, firstTokenMs, cache, context, contextTokens, window, sessionTokens, input, output, turns, compactions
     }
-    private var start: Date?
+    private var turnActive = false
+    private(set) var start: Date? {
+        didSet { turnActive = start != nil }
+    }
     private(set) var tps: Double?
     private(set) var firstReplyMs: Int?
     private var firstTokenMs: Int?

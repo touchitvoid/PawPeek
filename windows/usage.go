@@ -45,8 +45,9 @@ type usageEvent struct {
 	}
 }
 
-// Only these numbers cross the page bridge.
+// Only these metrics and turn state cross the page bridge.
 type usageStats struct {
+	TurnActive    bool     `json:"turnActive,omitempty"`
 	TPS           *float64 `json:"tps,omitempty"`
 	FirstReply    *int64   `json:"firstReplyMs,omitempty"`
 	FirstToken    *int64   `json:"firstTokenMs,omitempty"`
@@ -135,6 +136,7 @@ func (u *usage) read(line []byte, thread string, countsOnly bool) {
 			// Keep the previous request and cumulative count to reject delayed mirrors.
 			u.TPS, u.FirstReply, u.FirstToken, u.Output = nil, nil, nil, new(int64)
 			u.start, u.turn, u.lastResponse, u.hasTurnUsage = stamp, p.Turn, nil, false
+			u.TurnActive = true
 			if p.Window != nil {
 				u.Window = p.Window
 				u.updateContext()
@@ -179,6 +181,7 @@ func (u *usage) read(line []byte, thread string, countsOnly bool) {
 				}
 			}
 			u.start = time.Time{}
+			u.TurnActive = false
 			return
 		case "token_count":
 			if p.Info == nil || p.Info.Last == nil {

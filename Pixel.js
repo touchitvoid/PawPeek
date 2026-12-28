@@ -117,6 +117,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
   const language = shadowRoot.host.lang || 'zh-Hans';
   const tr = pulseTranslator(language);
   const valid = n => Number.isFinite(n) && n >= 0;
+  const awaitingRecord = data?.turnActive ? '…' : '—';
   const percent = n => !valid(n) ? '—' : n >= .9995 && n < 1 ? '<100%' : (n * 100).toFixed(1) + '%';
   function tokens(n, exact = false) {
     if (!valid(n)) return '—';
@@ -125,7 +126,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     return Math.min(999.9, n / 1000).toFixed(1) + 'k';
   }
   function latency(ms) {
-    if (!valid(ms)) return '—';
+    if (!valid(ms)) return awaitingRecord;
     if (ms < 1000) return Math.round(ms) + 'ms';
     return (ms / 1000).toFixed(ms < 10000 ? 2 : ms < 100000 ? 1 : 0) + 's';
   }
@@ -513,7 +514,7 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
         { duration: 180, easing: 'ease-out' });
     }
   }
-  update('tps', valid(tps) ? tps.toFixed(1) : '—', valid(tps) ? '' : 'empty');
+  update('tps', valid(tps) ? tps.toFixed(1) : awaitingRecord, valid(tps) ? '' : 'empty');
   update('firstTime', latency(firstReplyMs), valid(firstReplyMs) ? '' : 'empty');
   update('hit', percent(cache), tones.cache);
   update('full', tokens(sessionTokens, true), valid(sessionTokens) ? '' : 'empty');
@@ -638,11 +639,12 @@ function pulseDetails(root) {
       mark.parentElement.style.color = active.style.getPropertyValue('--paw-iconColor');
       mark.parentElement.style.width = active.style.getPropertyValue('--paw-iconSize');
       title.textContent = tr(name);
-      note.textContent = tr(scope);
-      placeholder.hidden = count > 1;
+      const pending = text === '…';
+      note.textContent = tr(pending ? '等待下一条记录' : scope);
+      placeholder.hidden = pending || count > 1;
       placeholder.textContent = tr(count ? '等待下一条记录' : '暂无数据');
       value.textContent = size ? text.slice(0, -size.length) : text;
-      unit.textContent = text === '—' ? '' : size || suffix;
+      unit.textContent = pending || text === '—' ? '' : size || suffix;
       unit.classList.toggle('tokens', suffix === 'tokens');
       unit.hidden = suffix === 'tokens' && text.length > 7;
       const tone = ['good', 'warn', 'bad', 'empty'].find(name => source.classList.contains(name));

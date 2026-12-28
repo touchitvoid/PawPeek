@@ -166,6 +166,11 @@ final class Bridge {
         }
         let mounted = state["mounted"] as? Bool == true
         if page.lastCall != call || page.mounted != mounted || page.key != current { changed = true }
+        // Keep foreground polling fast while the first reply and usage records arrive separately.
+        if let usage, let start = usage.start, now.timeIntervalSince(start) < 15,
+           (usage.tps == nil && fields.contains(.tps)) || (usage.firstReplyMs == nil && fields.contains(.firstReplyMs)) {
+            changed = true
+        }
         page.lastCall = call
         page.mounted = mounted
         if page.key != current {
