@@ -49,6 +49,8 @@ type usageEvent struct {
 type usageStats struct {
 	TurnActive    bool     `json:"turnActive,omitempty"`
 	TPS           *float64 `json:"tps,omitempty"`
+	SwarmTPS      *float64 `json:"swarmTps,omitempty"`
+	TPSFromSwarm  int      `json:"tpsFromSwarm,omitempty"`
 	FirstReply    *int64   `json:"firstReplyMs,omitempty"`
 	FirstToken    *int64   `json:"firstTokenMs,omitempty"`
 	Cache         *float64 `json:"cache,omitempty"`
