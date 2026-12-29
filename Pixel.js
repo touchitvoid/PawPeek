@@ -356,7 +356,6 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
       speed.parentElement.dataset.hint = '最近一次有效模型请求的输出量（含推理）除以该次请求耗时。';
       first.parentElement.dataset.hint = '模型首个 token 的延迟，取最近一次有效记录。';
       cache.parentElement.dataset.hint = '按最近一次有输入的请求计算缓存命中率。';
-      speed.dataset.scope = '最近有效请求 · 含推理';
       first.dataset.scope = '最近有效请求 · 首个 token';
       cache.dataset.scope = '最近一次有输入的请求';
     } else {
@@ -430,6 +429,14 @@ function renderPulse(shadowRoot, data, variant = 'classic', fields = pulseFields
     }
   }
   const {tps, firstReplyMs, firstTokenMs, cache, sessionTokens, context, contextTokens, input, output} = data;
+  if (hub) {
+    const speed = bar.querySelector('[data-metric="tps"]');
+    const scope = data.tpsFromSwarm === 1 ? tr('Swarm 工蜂 · 最近有效请求') :
+      valid(data.swarmTps) ? tr('主代理 · Swarm 最近 {tps} tok/s', {tps: data.swarmTps.toFixed(1)}) : '';
+    speed.dataset.scope = scope || '最近有效请求 · 含推理';
+    const hint = tr(speed.parentElement.dataset.hint);
+    speed.parentElement.ariaDescription = scope ? scope + ' · ' + hint : hint;
+  }
   if (kind === 'codex') {
     const firstGroup = bar.querySelector('.first');
     const firstHint = tr('本轮开始到首条可见回复开始的耗时，首段消息完成后更新。') +

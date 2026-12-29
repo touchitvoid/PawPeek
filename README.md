@@ -38,7 +38,9 @@ DeepSeek Harness 按当前会话统计平均解码速度（TPS）、平均首个
 
 Antigravity 优先显示页面提供的上下文占用率和轮次。如果本机已有 [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 的会话记录，还可显示 TPS、首字延迟、缓存命中率、累计用量、最近输入、本轮输出、估算的上下文用量和压缩次数。
 
-AGY 的 TPS 和首字延迟分别取当前会话最近一次有效读数。TPS 为单次模型请求的输出 token 数（含推理）除以请求耗时，首字延迟为模型返回首个 token 的用时。缓存命中率按最近一次有输入的请求计算，零命中显示 0%，暂无读数显示「—」。
+AGY 的 TPS 按请求开始时间，从主代理和关联的 Swarm 工蜂中选取最近一次有效读数。每次请求的 TPS 等于输出 token 数（含推理）除以请求耗时。打开 TPS 弹窗可查看来源，主代理恢复回复后仍可查看工蜂最近的速度。
+
+其他指标只统计当前会话。首字延迟取最近一次有效的模型首个 token 用时。缓存命中率按最近一次有输入的请求计算，零命中显示 0%，暂无读数显示「—」。
 
 在 **AI 娘选择** 中打开 **Live2D**，就能分别勾选 12 种形象的动画，豆姐和 Seed 娘可独立设置。未勾选的形象显示静态原画。关闭 Live2D 总开关会保留勾选记录。「流口水」表情单独设置。
 
@@ -57,7 +59,7 @@ AGY 的 TPS 和首字延迟分别取当前会话最近一次有效读数。TPS �
 
 ## 隐私、更新和卸载
 
-PawPeek 默认通过私有调试管道访问所选客户端的会话页面，不改写客户端文件。macOS 上复用 AGY 监控连接时，只连接经进程核验的本机回环地址，不新增监听端口。Codex 从 `CODEX_HOME`（默认 `~/.codex`）读取本地会话索引和日志，DeepSeek Harness 从 `DSH_HOME`（默认 `~/.dsh`）读取当前会话的用量缓存。Antigravity 除页面指标外，还会从 `~/.gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite` 只读查询当前会话的数值，不查询账号或配额。默认构建未经 Apple 公证或 Windows Authenticode 签名，请核对下载来源和 `SHA256SUMS`。
+PawPeek 默认通过私有调试管道访问所选客户端的会话页面，不改写客户端文件。macOS 上复用 AGY 监控连接时，只连接经进程核验的本机回环地址，不新增监听端口。Codex 从 `CODEX_HOME`（默认 `~/.codex`）读取本地会话索引和日志，DeepSeek Harness 从 `DSH_HOME`（默认 `~/.dsh`）读取当前会话的用量缓存。Antigravity 除页面指标外，还会从 `~/.gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite` 只读查询当前会话的用量及其关联 Swarm 工蜂的请求速度，不查询账号或配额。默认构建未经 Apple 公证或 Windows Authenticode 签名，请核对下载来源和 `SHA256SUMS`。
 
 PawPeek 定期向 GitHub 检查更新，不会向更新服务发送对话、密钥或用量。也可点击「检查更新」。请等任务结束后再重启更新。
 

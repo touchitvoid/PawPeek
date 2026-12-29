@@ -38,7 +38,9 @@ DeepSeek Harness shows session-wide decode speed (TPS), average time to first to
 
 Antigravity uses the page’s context percentage and turn count when available. If [Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) has cached the session locally, PawPeek can also show TPS, time to first token, cache hit rate, total tokens, recent input, output for the current turn, estimated context tokens and compaction count.
 
-For AGY, PawPeek uses the latest valid reading for each metric in the current session. TPS divides a single model request’s output tokens, including reasoning, by its duration. Latency measures time to the model’s first token. The cache hit rate uses the last request with input. Zero hits show as 0%. Missing readings appear as “—”.
+For AGY, PawPeek selects the latest valid TPS reading by request start time across the main agent and its Swarm workers. TPS divides a single request’s output tokens, including reasoning, by its duration. Open the TPS popover to see the source and the latest worker speed, even after the main agent resumes.
+
+Other metrics cover only the current session. Latency uses the latest valid time to first token. The cache hit rate uses the last request with input. Zero hits show as 0%. Missing readings appear as “—”.
 
 Under **Companions**, turn on **Live2D** and choose which of the 12 designs to animate. Doujie and Seed have separate checkboxes. Unchecked designs use the original still artwork. Turning off Live2D preserves your choices. You can set the drooling expression separately.
 
@@ -57,7 +59,7 @@ Under **Companions**, turn on **Live2D** and choose which of the 12 designs to a
 
 ## Privacy, updates, and removal
 
-PawPeek uses a private debugging pipe by default and leaves app files unchanged. On macOS it can also reuse a loopback listener verified to belong to the running AGY process. PawPeek opens no new listening port. For Codex, it reads session logs from `CODEX_HOME` (default `~/.codex`). For DeepSeek Harness, it reads the current session’s usage cache under `DSH_HOME` (default `~/.dsh`). For Antigravity, it supplements page metrics with a read-only query for the current session’s numeric usage in `~/.gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite`. It skips account and quota data. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
+PawPeek uses a private debugging pipe by default and leaves app files unchanged. On macOS it can also reuse a loopback listener verified to belong to the running AGY process. PawPeek opens no new listening port. For Codex, it reads session logs from `CODEX_HOME` (default `~/.codex`). For DeepSeek Harness, it reads the current session’s usage cache under `DSH_HOME` (default `~/.dsh`). For Antigravity, it supplements page metrics with a read-only query for the current session’s numeric usage and the speed of its Swarm workers in `~/.gemini/antigravity/sidecar_data/usage-monitor/panel/data/trajectory_store.sqlite`. It skips account and quota data. Default builds lack Apple notarization and Windows Authenticode signatures. Check the download source and `SHA256SUMS`.
 
 PawPeek checks GitHub for updates without sending conversations, keys, or usage data. Click **Check for updates** to check manually. Wait for tasks to finish before restarting.
 
